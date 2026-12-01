@@ -14,7 +14,7 @@
 </head>
 <body>
 
-<div class="app" id="app">
+<div class="app" id="app" data-tab="places">
   <header class="bar">
     <div class="bar-title">
       <h1>広島・瀬戸内</h1>
@@ -29,6 +29,13 @@
     </div>
   </header>
 
+  <nav class="tabs" role="tablist" aria-label="画面を切り替える">
+    <button type="button" role="tab" class="tab" id="tab-places" data-tab="places" aria-selected="true" aria-controls="panel-places">行きたい場所</button>
+    <button type="button" role="tab" class="tab" id="tab-prep" data-tab="prep" aria-selected="false" aria-controls="panel-prep" tabindex="-1">準備</button>
+    <button type="button" role="tab" class="tab" id="tab-money" data-tab="money" aria-selected="false" aria-controls="panel-money" tabindex="-1">お金</button>
+  </nav>
+
+  <div class="panel-places" id="panel-places" role="tabpanel" aria-labelledby="tab-places">
   <section class="map-wrap" aria-label="地図">
     <div id="map"></div>
     <button type="button" class="map-btn map-fit" id="fit-btn">全体を見る</button>
@@ -55,7 +62,30 @@
   <div class="cta">
     <button type="button" class="btn btn-main" id="mint-btn">行きたい場所を発券する</button>
   </div>
+  </div>
+
+  <main class="panel" id="panel-prep" role="tabpanel" aria-labelledby="tab-prep" hidden>
+    <div class="panel-inner" id="prep-root"></div>
+  </main>
+
+  <main class="panel" id="panel-money" role="tabpanel" aria-labelledby="tab-money" hidden>
+    <div class="panel-inner" id="money-root"></div>
+  </main>
 </div>
+
+<!-- 合言葉（最初に開いたとき。「あなたは誰？」の前に出る） -->
+<dialog class="who-dialog pass-dialog" id="pass-dialog" aria-labelledby="pass-title">
+  <h2 id="pass-title">合言葉</h2>
+  <p class="who-lead">グループLINEで共有された合言葉を入れてください。この端末に残ります。</p>
+  <form id="pass-form" novalidate>
+    <p class="form-error" id="pass-error" role="alert" hidden></p>
+    <div class="field">
+      <label for="pass-input">合言葉</label>
+      <input type="password" id="pass-input" name="passcode" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="100" required>
+    </div>
+    <button type="submit" class="btn btn-main" id="pass-submit">入る</button>
+  </form>
+</dialog>
 
 <!-- あなたは誰？ -->
 <dialog class="who-dialog" id="who-dialog" aria-labelledby="who-title">
@@ -127,6 +157,9 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script src="config.js"></script>
+<script src="settle.js"></script>
 <script src="app.js"></script>
+<script src="prep.js"></script>
+<script src="money.js"></script>
 </body>
 </html>

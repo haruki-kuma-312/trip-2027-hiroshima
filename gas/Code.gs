@@ -3,7 +3,10 @@
  *
  * スプレッドシートに紐づいたスクリプトとして貼り付け、
  * 「デプロイ > 新しいデプロイ > ウェブアプリ（実行：自分／アクセス：全員）」で公開する。
- * 最初に seed() を1回だけ実行すると、シートの作成と初期データの投入ができる。
+ * 最初に seed() と seedPrep() を1回ずつ実行すると、シートの作成と初期データの投入ができる。
+ *
+ * 合言葉：スクリプトプロパティ PASSCODE に保存した文字列。すべての操作で、リクエストの passcode が
+ * 一致しなければ何もしない（未設定のときも何もしない）。合言葉はコードに書かない。
  */
 
 var SHEET_PLACES = 'places';
@@ -23,6 +26,37 @@ var BUDGETS = ['安い', '普通', '高い'];
 var PIN_SOURCES = ['link', 'geocode', 'tap', 'none'];
 
 var LIMITS = { name: 80, note: 400, mapUrl: 1000 };
+var TASK_BUY = ['事前のみ', '当日のみ', 'どちらでも', '要確認'];
+var TASK_STATUS = ['まだ', 'やってる', '済み'];
+
+// 準備・お金の6シート。text は「書式なしテキスト」にする列（数式として解釈されないように）
+var TABLES = {
+  polls: {
+    cols: ['id', 'question', 'createdBy', 'createdAt', 'decidedOptionId', 'decidedBy', 'decidedAt'],
+    text: ['question', 'createdBy', 'createdAt', 'decidedBy', 'decidedAt']
+  },
+  pollOptions: {
+    cols: ['id', 'pollId', 'label', 'createdBy', 'createdAt'],
+    text: ['label', 'createdBy', 'createdAt']
+  },
+  votes: {
+    cols: ['pollId', 'person', 'optionId'],
+    text: ['person']
+  },
+  tasks: {
+    cols: ['id', 'title', 'due', 'buy', 'assignees', 'status', 'doneBy', 'doneAt', 'link', 'note', 'createdAt', 'updatedAt', 'deleted'],
+    text: ['title', 'due', 'buy', 'assignees', 'status', 'doneBy', 'doneAt', 'link', 'note', 'createdAt', 'updatedAt']
+  },
+  expenses: {
+    cols: ['id', 'title', 'amount', 'payer', 'forWhom', 'date', 'note', 'taskId', 'createdAt', 'updatedAt', 'deleted'],
+    text: ['title', 'payer', 'forWhom', 'date', 'note', 'createdAt', 'updatedAt']
+  },
+  settlements: {
+    cols: ['id', 'from', 'to', 'amount', 'checkedBy', 'checkedAt', 'deleted'],
+    text: ['from', 'to', 'checkedBy', 'checkedAt']
+  }
+};
+
 var GOOGLE_HOSTS = /(^|\.)(google\.com|google\.co\.jp|goo\.gl|g\.co|maps\.app\.goo\.gl)$/i;
 
 // ───────────────────────── エントリポイント ─────────────────────────
@@ -38,34 +72,66 @@ function doPost(e) {
   return json_(out);
 }
 
-// ブラウザでURLを開いたときの動作確認用（一覧を返す）
+// ブラウザでURLを開いたときの動作確認用。データは返さない（データは合言葉つきのPOSTでだけ返す）
 function doGet() {
-  try {
-    return json_(route_({ action: 'list' }));
-  } catch (err) {
-    return json_(fail_('server_error', String(err)));
-  }
+  return json_({ ok: true, message: '動いています。データは画面から開いてください' });
 }
 
+var WRITES = {
+  create: function (b) { return createPlace_(b.place || {}); },
+  update: function (b) { return updatePlace_(b.id, b.changes || {}); },
+  'delete': function (b) { return updatePlace_(b.id, { deleted: true }); },
+  rate: function (b) { return rate_(b.placeId, b.person, b.stars); },
+  createPoll: function (b) { return createPoll_(b.poll || {}); },
+  addOption: function (b) { return addOption_(b.pollId, b.label, b.person); },
+  vote: function (b) { return vote_(b.pollId, b.person, b.optionId); },
+  decide: function (b) { return decide_(b.pollId, b.optionId, b.person); },
+  createTask: function (b) { return createTask_(b.task || {}, b.person); },
+  updateTask: function (b) { return updateTask_(b.id, b.changes || {}, b.person); },
+  assignTask: function (b) { return assignTask_(b.id, b.person, b.on === true); },
+  createExpense: function (b) { return createExpense_(b.expense || {}); },
+  updateExpense: function (b) { return updateExpense_(b.id, b.changes || {}); },
+  paySettlement: function (b) { return paySettlement_(b.from, b.to, b.amount, b.person); },
+  unpaySettlement: function (b) { return unpaySettlement_(b.id); }
+};
+
 function route_(body) {
+  var gate = checkPasscode_(body.passcode);
+  if (gate) return gate;
+
   var action = String(body.action || '');
   switch (action) {
     case 'list': return listAll_();
+    case 'listPrep': return listPrep_();
+    case 'listMoney': return listMoney_();
     case 'resolveLink': return resolveLink_(body.url);
     case 'geocode': return geocodeAction_(body.query);
-    case 'create':
-    case 'update':
-    case 'delete':
-    case 'rate':
-      return withLock_(function () {
-        if (action === 'create') return createPlace_(body.place || {});
-        if (action === 'update') return updatePlace_(body.id, body.changes || {});
-        if (action === 'delete') return updatePlace_(body.id, { deleted: true });
-        return rate_(body.placeId, body.person, body.stars);
-      });
     default:
+      if (Object.prototype.hasOwnProperty.call(WRITES, action)) {
+        return withLock_(function () { return WRITES[action](body); });
+      }
       return fail_('unknown_action', '知らない操作です');
   }
+}
+
+// ───────────────────────── 合言葉 ─────────────────────────
+
+// 通ってよければ null、だめなら返すエラーを返す
+function checkPasscode_(given) {
+  var real = PropertiesService.getScriptProperties().getProperty('PASSCODE');
+  if (!real) return fail_('no_passcode', '合言葉がまだ設定されていません。管理者がスクリプトプロパティ PASSCODE を設定してください');
+  if (!sameText_(String(given === null || given === undefined ? '' : given), String(real))) {
+    return fail_('bad_passcode', '合言葉が違います');
+  }
+  return null;
+}
+
+// 長さや途中の違いで時間が変わらない比較
+function sameText_(a, b) {
+  var diff = a.length ^ b.length;
+  var n = Math.max(a.length, b.length);
+  for (var i = 0; i < n; i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  return diff === 0;
 }
 
 function json_(obj) {
@@ -403,6 +469,408 @@ function geocode_(query) {
   return null;
 }
 
+// ───────────────────────── 準備・お金の表（共通） ─────────────────────────
+
+function table_(name) {
+  var t = TABLES[name];
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(name);
+  if (!sh) sh = ss.insertSheet(name);
+  var n = t.cols.length;
+  var head = sh.getRange(1, 1, 1, n).getValues()[0];
+  if (head.join('|') !== t.cols.join('|')) {
+    sh.getRange(1, 1, 1, n).setValues([t.cols]);
+    sh.setFrozenRows(1);
+    t.text.forEach(function (c) {
+      sh.getRange(2, t.cols.indexOf(c) + 1, Math.max(sh.getMaxRows() - 1, 1), 1).setNumberFormat('@');
+    });
+  }
+  return sh;
+}
+
+function readTable_(name) {
+  var t = TABLES[name];
+  var sh = table_(name);
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  var rows = sh.getRange(2, 1, last - 1, t.cols.length).getValues();
+  var out = [];
+  rows.forEach(function (r, i) {
+    if (r[0] === '' || r[0] === null) return;
+    var o = { _row: i + 2 };
+    t.cols.forEach(function (c, k) { o[c] = r[k]; });
+    out.push(o);
+  });
+  return out;
+}
+
+// o._row があればその行を書き換え、なければ末尾に足す
+function saveRow_(name, o) {
+  var t = TABLES[name];
+  var sh = table_(name);
+  var row = o._row || Math.max(sh.getLastRow(), 1) + 1;
+  var values = t.cols.map(function (c) {
+    var v = o[c];
+    return v === null || v === undefined ? '' : v;
+  });
+  var formats = t.cols.map(function (c) { return t.text.indexOf(c) >= 0 ? '@' : 'General'; });
+  var range = sh.getRange(row, 1, 1, t.cols.length);
+  range.setNumberFormats([formats]);
+  range.setValues([values]);
+  o._row = row;
+  return o;
+}
+
+function nextId_(rows) {
+  var m = 0;
+  rows.forEach(function (r) { m = Math.max(m, Number(r.id) || 0); });
+  return m + 1;
+}
+
+function nowIso_() { return new Date().toISOString(); }
+function posInt_(v) { var n = Number(v); return isFinite(n) && n >= 1 && Math.floor(n) === n ? n : 0; }
+function isPerson_(p) { return PEOPLE.indexOf(p) >= 0; }
+function str_(v) { return v === null || v === undefined ? '' : String(v); }
+
+// シートを手で直して日付になってしまった値も、文字に戻して読む
+function ymdStr_(v) {
+  if (v instanceof Date) {
+    var s = Utilities.formatDate(v, 'Asia/Tokyo', 'yyyy-MM-dd HH:mm');
+    return s.slice(11) === '00:00' ? s.slice(0, 10) : s;
+  }
+  return str_(v);
+}
+
+function validYmd_(s) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  var y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  var dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+// 期限：「2027-01-08」または「2027-01-08 10:00」。空ならなし
+function validDue_(s) {
+  if (s === '') return true;
+  var m = /^(\d{4}-\d{2}-\d{2})(?: (\d{2}):(\d{2}))?$/.exec(s);
+  if (!m || !validYmd_(m[1])) return false;
+  if (m[2] !== undefined && (Number(m[2]) > 23 || Number(m[3]) > 59)) return false;
+  return true;
+}
+
+function validLink_(s) { return s === '' || /^https?:\/\/\S+$/i.test(s); }
+
+// ───────────────────────── 決めること（投票） ─────────────────────────
+
+function pubPoll_(o) {
+  return {
+    id: Number(o.id), question: str_(o.question), createdBy: str_(o.createdBy), createdAt: str_(o.createdAt),
+    decidedOptionId: toNum_(o.decidedOptionId), decidedBy: str_(o.decidedBy), decidedAt: str_(o.decidedAt)
+  };
+}
+function pubOption_(o) {
+  return { id: Number(o.id), pollId: Number(o.pollId), label: str_(o.label), createdBy: str_(o.createdBy), createdAt: str_(o.createdAt) };
+}
+
+function listPrep_() {
+  var polls = readTable_('polls');
+  var pollIds = {};
+  polls.forEach(function (p) { pollIds[Number(p.id)] = true; });
+  var options = readTable_('pollOptions').filter(function (o) { return pollIds[Number(o.pollId)]; });
+  var optIds = {};
+  options.forEach(function (o) { optIds[Number(o.id)] = Number(o.pollId); });
+  var votes = readTable_('votes').filter(function (v) {
+    return optIds[Number(v.optionId)] === Number(v.pollId) && isPerson_(str_(v.person));
+  }).map(function (v) { return { pollId: Number(v.pollId), person: str_(v.person), optionId: Number(v.optionId) }; });
+  var tasks = readTable_('tasks').filter(function (t) { return !isTrue_(t.deleted); }).map(pubTask_);
+  return { ok: true, polls: polls.map(pubPoll_), options: options.map(pubOption_), votes: votes, tasks: tasks };
+}
+
+function findRow_(name, id) {
+  var n = Number(id);
+  var rows = readTable_(name);
+  for (var i = 0; i < rows.length; i++) if (Number(rows[i].id) === n) return rows[i];
+  return null;
+}
+
+function cleanLabel_(v, max) { return clean_(v, max).replace(/\s*\n\s*/g, ' '); }
+
+function createPoll_(p) {
+  var q = cleanLabel_(p.question, 80);
+  if (!q) return fail_('invalid', '質問を入れてください');
+  if (PROPOSERS.indexOf(p.createdBy) < 0) return fail_('invalid', '名前が正しくありません');
+  var labels = [];
+  (Array.isArray(p.options) ? p.options : []).forEach(function (x) {
+    var l = cleanLabel_(x, 40);
+    if (l && labels.indexOf(l) < 0) labels.push(l);
+  });
+  if (labels.length > 12) return fail_('invalid', '選択肢は12個までです');
+
+  var now = nowIso_();
+  var poll = saveRow_('polls', { id: nextId_(readTable_('polls')), question: q, createdBy: p.createdBy, createdAt: now, decidedOptionId: '', decidedBy: '', decidedAt: '' });
+  var opts = readTable_('pollOptions');
+  var id = nextId_(opts);
+  var made = labels.map(function (l, i) {
+    return saveRow_('pollOptions', { id: id + i, pollId: poll.id, label: l, createdBy: p.createdBy, createdAt: now });
+  });
+  return { ok: true, poll: pubPoll_(poll), options: made.map(pubOption_) };
+}
+
+function addOption_(pollId, label, person) {
+  if (PROPOSERS.indexOf(person) < 0) return fail_('invalid', '名前が正しくありません');
+  var poll = findRow_('polls', pollId);
+  if (!poll) return fail_('not_found', '見つかりません');
+  var l = cleanLabel_(label, 40);
+  if (!l) return fail_('invalid', '選択肢を入れてください');
+  var opts = readTable_('pollOptions');
+  var mine = opts.filter(function (o) { return Number(o.pollId) === Number(poll.id); });
+  for (var i = 0; i < mine.length; i++) {
+    if (str_(mine[i].label) === l) return fail_('invalid', '同じ選択肢がすでにあります');
+  }
+  if (mine.length >= 20) return fail_('invalid', '選択肢は20個までです');
+  var o = saveRow_('pollOptions', { id: nextId_(opts), pollId: poll.id, label: l, createdBy: person, createdAt: nowIso_() });
+  return { ok: true, option: pubOption_(o) };
+}
+
+// optionId が 0 なら、その人の票を外す
+function vote_(pollId, person, optionId) {
+  if (!isPerson_(person)) return fail_('invalid', '名前が正しくありません');
+  var poll = findRow_('polls', pollId);
+  if (!poll) return fail_('not_found', '見つかりません');
+  var oid = Number(optionId) || 0;
+  if (oid) {
+    var opt = findRow_('pollOptions', oid);
+    if (!opt || Number(opt.pollId) !== Number(poll.id)) return fail_('not_found', '選択肢が見つかりません');
+  }
+  var rows = readTable_('votes');
+  var hit = null;
+  rows.forEach(function (r) { if (Number(r.pollId) === Number(poll.id) && str_(r.person) === person) hit = r; });
+  if (!oid) {
+    if (hit) table_('votes').deleteRow(hit._row);
+  } else if (hit) {
+    hit.optionId = oid;
+    saveRow_('votes', hit);
+  } else {
+    saveRow_('votes', { pollId: poll.id, person: person, optionId: oid });
+  }
+  return { ok: true, pollId: Number(poll.id), person: person, optionId: oid };
+}
+
+// optionId が 0 なら、決定を取り消す
+function decide_(pollId, optionId, person) {
+  if (!isPerson_(person)) return fail_('invalid', '名前が正しくありません');
+  var poll = findRow_('polls', pollId);
+  if (!poll) return fail_('not_found', '見つかりません');
+  var oid = Number(optionId) || 0;
+  if (oid) {
+    var opt = findRow_('pollOptions', oid);
+    if (!opt || Number(opt.pollId) !== Number(poll.id)) return fail_('not_found', '選択肢が見つかりません');
+    poll.decidedOptionId = oid; poll.decidedBy = person; poll.decidedAt = nowIso_();
+  } else {
+    poll.decidedOptionId = ''; poll.decidedBy = ''; poll.decidedAt = '';
+  }
+  saveRow_('polls', poll);
+  return { ok: true, poll: pubPoll_(poll) };
+}
+
+// ───────────────────────── やること（タスク） ─────────────────────────
+
+function pubTask_(o) {
+  var as = str_(o.assignees).split(',').filter(function (x) { return isPerson_(x); });
+  return {
+    id: Number(o.id), title: str_(o.title), due: ymdStr_(o.due),
+    buy: TASK_BUY.indexOf(str_(o.buy)) >= 0 ? str_(o.buy) : '',
+    assignees: as,
+    status: TASK_STATUS.indexOf(str_(o.status)) >= 0 ? str_(o.status) : 'まだ',
+    doneBy: str_(o.doneBy), doneAt: str_(o.doneAt), link: str_(o.link), note: str_(o.note),
+    createdAt: str_(o.createdAt), updatedAt: str_(o.updatedAt)
+  };
+}
+
+function validateTask_(c) {
+  var out = {};
+  if ('title' in c) {
+    var t = cleanLabel_(c.title, 80);
+    if (!t) return { error: 'やることを入れてください' };
+    out.title = t;
+  }
+  if ('due' in c) {
+    var d = clean_(c.due, 16);
+    if (!validDue_(d)) return { error: '期限の日付が正しくありません' };
+    out.due = d;
+  }
+  if ('buy' in c) out.buy = TASK_BUY.indexOf(c.buy) >= 0 ? c.buy : '';
+  if ('status' in c) {
+    if (TASK_STATUS.indexOf(c.status) < 0) return { error: '状態が正しくありません' };
+    out.status = c.status;
+  }
+  if ('link' in c) {
+    var l = clean_(c.link, LIMITS.mapUrl);
+    if (!validLink_(l)) return { error: 'リンクは http で始まるものを入れてください' };
+    out.link = l;
+  }
+  if ('note' in c) out.note = clean_(c.note, LIMITS.note);
+  if ('deleted' in c) out.deleted = c.deleted === true;
+  return { values: out };
+}
+
+// 「済み」にしたときだけ、済ませた人と日時を記録する。済みから戻したら消す
+function applyDone_(task, prevStatus, person) {
+  if (task.status === '済み' && prevStatus !== '済み') {
+    task.doneBy = isPerson_(person) ? person : '';
+    task.doneAt = nowIso_();
+  } else if (task.status !== '済み') {
+    task.doneBy = ''; task.doneAt = '';
+  }
+}
+
+function createTask_(t, person) {
+  var base = { title: t.title, due: t.due || '', buy: t.buy || '', status: t.status || 'まだ', link: t.link || '', note: t.note || '' };
+  var v = validateTask_(base);
+  if (v.error) return fail_('invalid', v.error);
+  var o = v.values;
+  if (o.status === '済み' && !isPerson_(person)) return fail_('invalid', '名前が正しくありません');
+  var rows = readTable_('tasks');
+  var now = nowIso_();
+  o.id = nextId_(rows); o.assignees = ''; o.doneBy = ''; o.doneAt = '';
+  o.createdAt = now; o.updatedAt = now; o.deleted = false;
+  applyDone_(o, '', person);
+  saveRow_('tasks', o);
+  return { ok: true, task: pubTask_(o) };
+}
+
+function updateTask_(id, changes, person) {
+  var task = findRow_('tasks', id);
+  if (!task) return fail_('not_found', '見つかりません。他の人が削除したかもしれません');
+  var v = validateTask_(changes);
+  if (v.error) return fail_('invalid', v.error);
+  if (v.values.status === '済み' && task.status !== '済み' && !isPerson_(person)) return fail_('invalid', '名前が正しくありません');
+  var prev = pubTask_(task).status;
+  Object.keys(v.values).forEach(function (k) { task[k] = v.values[k]; });
+  if ('status' in v.values) applyDone_(task, prev, person);
+  task.updatedAt = nowIso_();
+  saveRow_('tasks', task);
+  return { ok: true, task: pubTask_(task) };
+}
+
+// 「やる」「やめる」：自分が担当に入る・外れる
+function assignTask_(id, person, on) {
+  if (!isPerson_(person)) return fail_('invalid', '名前が正しくありません');
+  var task = findRow_('tasks', id);
+  if (!task || isTrue_(task.deleted)) return fail_('not_found', '見つかりません。他の人が削除したかもしれません');
+  var list = pubTask_(task).assignees.filter(function (x) { return x !== person; });
+  if (on) list.push(person);
+  list.sort(function (a, b) { return PEOPLE.indexOf(a) - PEOPLE.indexOf(b); });
+  task.assignees = list.join(',');
+  task.updatedAt = nowIso_();
+  saveRow_('tasks', task);
+  return { ok: true, task: pubTask_(task) };
+}
+
+// ───────────────────────── 立て替え・精算 ─────────────────────────
+
+function pubExpense_(o) {
+  var who = str_(o.forWhom).split(',').filter(function (x) { return isPerson_(x); });
+  return {
+    id: Number(o.id), title: str_(o.title), amount: Number(o.amount) || 0, payer: str_(o.payer),
+    forWhom: who, date: ymdStr_(o.date).slice(0, 10), note: str_(o.note), taskId: toNum_(o.taskId),
+    createdAt: str_(o.createdAt), updatedAt: str_(o.updatedAt)
+  };
+}
+function pubSettlement_(o) {
+  return { id: Number(o.id), from: str_(o.from), to: str_(o.to), amount: Number(o.amount) || 0, checkedBy: str_(o.checkedBy), checkedAt: str_(o.checkedAt) };
+}
+
+function listMoney_() {
+  var ex = readTable_('expenses').filter(function (o) { return !isTrue_(o.deleted); }).map(pubExpense_);
+  var st = readTable_('settlements').filter(function (o) { return !isTrue_(o.deleted); }).map(pubSettlement_);
+  return { ok: true, expenses: ex, settlements: st };
+}
+
+function validateExpense_(c) {
+  var out = {};
+  if ('title' in c) {
+    var t = cleanLabel_(c.title, 80);
+    if (!t) return { error: '何に使ったかを入れてください' };
+    out.title = t;
+  }
+  if ('amount' in c) {
+    var a = Number(c.amount);
+    if (!(isFinite(a) && Math.floor(a) === a && a >= 1 && a <= 99999999)) return { error: '金額は1円以上の整数で入れてください' };
+    out.amount = a;
+  }
+  if ('payer' in c) {
+    if (!isPerson_(c.payer)) return { error: '払った人が正しくありません' };
+    out.payer = c.payer;
+  }
+  if ('forWhom' in c) {
+    var who = [];
+    (Array.isArray(c.forWhom) ? c.forWhom : []).forEach(function (x) { if (isPerson_(x) && who.indexOf(x) < 0) who.push(x); });
+    if (!who.length) return { error: '誰の分かを1人以上選んでください' };
+    who.sort(function (x, y) { return PEOPLE.indexOf(x) - PEOPLE.indexOf(y); });
+    out.forWhom = who.join(',');
+  }
+  if ('date' in c) {
+    var d = clean_(c.date, 10);
+    if (!validYmd_(d)) return { error: '日付が正しくありません' };
+    out.date = d;
+  }
+  if ('note' in c) out.note = clean_(c.note, LIMITS.note);
+  if ('taskId' in c) out.taskId = posInt_(c.taskId) || '';
+  if ('deleted' in c) out.deleted = c.deleted === true;
+  return { values: out };
+}
+
+function createExpense_(e) {
+  var v = validateExpense_({ title: e.title, amount: e.amount, payer: e.payer, forWhom: e.forWhom, date: e.date, note: e.note || '', taskId: e.taskId || '' });
+  if (v.error) return fail_('invalid', v.error);
+  var o = v.values;
+  var now = nowIso_();
+  o.id = nextId_(readTable_('expenses'));
+  o.createdAt = now; o.updatedAt = now; o.deleted = false;
+  saveRow_('expenses', o);
+  return { ok: true, expense: pubExpense_(o) };
+}
+
+function updateExpense_(id, changes) {
+  var row = findRow_('expenses', id);
+  if (!row) return fail_('not_found', '見つかりません。他の人が削除したかもしれません');
+  var v = validateExpense_(changes);
+  if (v.error) return fail_('invalid', v.error);
+  Object.keys(v.values).forEach(function (k) { row[k] = v.values[k]; });
+  row.updatedAt = nowIso_();
+  saveRow_('expenses', row);
+  return { ok: true, expense: pubExpense_(row) };
+}
+
+// 「払った」のチェック：誰から誰へいくらを、誰がいつチェックしたかを残す
+function paySettlement_(from, to, amount, person) {
+  if (!isPerson_(from) || !isPerson_(to) || from === to) return fail_('invalid', '送金の組み合わせが正しくありません');
+  var a = posInt_(amount);
+  if (!a || a > 99999999) return fail_('invalid', '金額が正しくありません');
+  if (!isPerson_(person)) return fail_('invalid', '名前が正しくありません');
+  var rows = readTable_('settlements');
+  var now = new Date().getTime();
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    // 同時に2人が押しても二重にならないよう、直前に同じチェックがあればそれを返す
+    if (!isTrue_(r.deleted) && str_(r.from) === from && str_(r.to) === to && Number(r.amount) === a &&
+        now - new Date(str_(r.checkedAt)).getTime() < 30000) {
+      return { ok: true, settlement: pubSettlement_(r) };
+    }
+  }
+  var o = saveRow_('settlements', { id: nextId_(rows), from: from, to: to, amount: a, checkedBy: person, checkedAt: nowIso_(), deleted: false });
+  return { ok: true, settlement: pubSettlement_(o) };
+}
+
+function unpaySettlement_(id) {
+  var row = findRow_('settlements', id);
+  if (!row || isTrue_(row.deleted)) return fail_('not_found', '見つかりません。他の人が外したかもしれません');
+  row.deleted = true;
+  saveRow_('settlements', row);
+  return { ok: true, id: Number(row.id) };
+}
+
 // ───────────────────────── 初期データ ─────────────────────────
 
 /**
@@ -461,4 +929,54 @@ function seed() {
   sh.getRange(2, 1, rows.length, PLACE_COLS.length).setValues(rows);
   Logger.log('初期データを ' + rows.length + ' 件入れました。');
   if (failed.length) Logger.log('座標が取れなかった場所（ピン未設定のまま）：' + failed.join('、'));
+}
+
+/**
+ * 「準備」タブの初期データ（決めること2件・やること8件）を入れる。1回だけ実行する。
+ * polls か tasks に1件でもあれば、重複を避けて何もしない。
+ * 期限は「3/23の夜に出発する場合」で置いてある。出発日が決まったら直す。
+ */
+function seedPrep() {
+  if (readTable_('polls').length > 0 || readTable_('tasks').length > 0) {
+    Logger.log('polls か tasks にすでにデータがあるので、初期データは入れませんでした。');
+    return;
+  }
+  expenseSheetsReady_();
+
+  var now = nowIso_();
+  var polls = [
+    ['何泊にする？', ['2泊3日', '3泊4日', '4泊5日']],
+    ['出発日は？', []]
+  ];
+  var optId = 1;
+  polls.forEach(function (p, i) {
+    saveRow_('polls', { id: i + 1, question: p[0], createdBy: '全員', createdAt: now, decidedOptionId: '', decidedBy: '', decidedAt: '' });
+    p[1].forEach(function (l) {
+      saveRow_('pollOptions', { id: optId++, pollId: i + 1, label: l, createdBy: '全員', createdAt: now });
+    });
+  });
+
+  var FIX = '出発日が決まったら期限を直す';
+  var tasks = [
+    ['地中美術館のチケットを買う', '2027-01-08 10:00', '事前のみ', '毎月第2金曜10:00に翌々月分が発売。1枠8人まで。当日の窓口は残りがあるときだけ。' + FIX],
+    ['サンライズ瀬戸を取る（4人同時に10時打ち）', '2027-02-23 10:00', '事前のみ', '乗る日の1ヶ月前10:00発売。個室はe5489かみどりの窓口、えきねっとはノビノビ座席だけ。' + FIX],
+    ['宿を予約する（倉敷・尾道・広島）', '', '事前のみ', '3月末は春休み＋桜で埋まりやすい'],
+    ['帰りの飛行機 or 新幹線を取る', '', '事前のみ', '岩国錦帯橋空港→羽田と新幹線を比べる'],
+    ['レンタカーを予約する（Day2・尾道で半日）', '', '事前のみ', ''],
+    ['直島・宮島のフェリー', '', '当日のみ', '直島のフェリーは予約できない'],
+    ['平和記念資料館のチケット', '', 'どちらでも', '朝夕の延長時間帯はWEB予約制'],
+    ['下瀬美術館の入館方法を確認する', '', '要確認', '']
+  ];
+  tasks.forEach(function (t, i) {
+    saveRow_('tasks', {
+      id: i + 1, title: t[0], due: t[1], buy: t[2], assignees: '', status: 'まだ', doneBy: '', doneAt: '',
+      link: '', note: t[3], createdAt: now, updatedAt: now, deleted: false
+    });
+  });
+  Logger.log('準備の初期データを入れました（決めること ' + polls.length + ' 件、やること ' + tasks.length + ' 件）。');
+}
+
+// 立て替え・精算のシート（見出しと書式）を先に作っておく
+function expenseSheetsReady_() {
+  table_('votes'); table_('pollOptions'); table_('expenses'); table_('settlements');
 }

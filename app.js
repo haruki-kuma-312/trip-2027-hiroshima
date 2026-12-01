@@ -13,6 +13,7 @@
   const FARE_MARK = { '安い': '¥', '普通': '¥¥', '高い': '¥¥¥' };
   const PIN_LABEL = { link: 'リンクから', geocode: '場所名から', tap: '地図から', none: 'ピン未設定' };
   const STORE_KEY = 'trip2027.me';
+  const PASS_KEY = 'trip2027.pass';
   const API_URL = (window.APP_CONFIG && window.APP_CONFIG.GAS_URL) || '';
   const REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -38,8 +39,8 @@
 
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
-    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* 保存できなくても使える */ }
-    }
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* 保存できなくても使える */ } },
+    remove(k) { try { localStorage.removeItem(k); } catch (e) { /* 消せなくても使える */ } }
   };
 
   function fmtDate(iso) {
@@ -67,20 +68,26 @@
       res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(Object.assign({ action }, payload || {}))
+        body: JSON.stringify(Object.assign({ action }, payload || {}, { passcode: S.pass }))
       });
     } catch (e) {
       throw new AppError('network');
     }
     let data;
     try { data = await res.json(); } catch (e) { throw new AppError('bad_response'); }
-    if (!data || data.ok !== true) throw new AppError((data && data.error) || 'error', data && data.message);
+    if (!data || data.ok !== true) {
+      const err = new AppError((data && data.error) || 'error', data && data.message);
+      if (err.code === 'bad_passcode') badPasscode(); // 保存した合言葉を消して、入力画面に戻す
+      throw err;
+    }
     return data;
   }
 
   // ───────────── 状態 ─────────────
   const S = {
     me: null,
+    pass: '',
+    tab: 'places',
     places: [],
     ratings: new Map(), // placeId -> { person: stars }
     filter: '全部',
@@ -347,7 +354,11 @@
       S.loadedAt = Date.now();
       setStatus('');
     } catch (e) {
-      if (e.code === 'not_configured') {
+      if (e.code === 'bad_passcode') {
+        // 入力画面に戻したので、ここでは何も出さない
+      } else if (e.code === 'no_passcode') {
+        setStatus(e.message, true);
+      } else if (e.code === 'not_configured') {
         setStatus('まだ切符を読み込めません。設定が終わると、ここに切符が並びます');
         console.warn('GAS_URL が空です。README の手順で GAS をデプロイし、config.js の GAS_URL に Web アプリの URL（…/exec）を書いてください。');
       } else {
@@ -388,6 +399,7 @@
   function renderWho() {
     $('#who-name').textContent = S.me || '名前を選ぶ';
     $('#mint-stamp').textContent = S.me || '';
+    document.dispatchEvent(new CustomEvent('trip:me'));
   }
 
   function openWho() {
@@ -894,7 +906,7 @@
     detail.dlg.close();
   }
 
-  // ───────────── スマホ幅：一覧をスクロールすると地図が縮む（30% → 18%） ─────────────
+  // ───────────── スマホ幅：一覧をスクロールすると地図が縮む（27% → 17%。タブの行が増えたぶん、前より少し詰めた） ─────────────
   function setupMapShrink() {
     const mq = window.matchMedia('(max-width: 899px)');
     const app = $('#app');
@@ -909,7 +921,7 @@
         return;
       }
       const H = window.innerHeight;
-      const max = H * 0.30, min = H * 0.18;
+      const max = H * 0.27, min = H * 0.17;
       const p = Math.min(1, lw.scrollTop / 120);
       app.style.setProperty('--map-h', (max - (max - min) * p).toFixed(1) + 'px');
       app.style.setProperty('--map-slack', (max - min).toFixed(1) + 'px'); // 縮んだぶん一覧が伸びても、下端で揺れないための余白
@@ -921,11 +933,167 @@
     apply();
   }
 
+  // ───────────── 合言葉 ─────────────
+  // 合言葉はコードに書かない。最初に入力してもらい、正しければこの端末に保存する。
+  const gate = { form: $('#pass-form'), busy: false };
+  const PASS_WRONG = '合言葉が違います。グループLINEで確認してもう一度入力してください';
+
+  function openPass(msg) {
+    const d = $('#pass-dialog');
+    $('#pass-input').value = '';
+    const er = $('#pass-error');
+    er.textContent = msg || '';
+    er.hidden = !msg;
+    $('#pass-submit').disabled = false;
+    $('#pass-submit').textContent = '入る';
+    gate.busy = false;
+    if (!d.open) d.showModal();
+    $('#pass-input').focus();
+  }
+
+  // サーバーに「違う」と言われた：保存した値を消して入力画面に戻す
+  function badPasscode() {
+    S.pass = '';
+    store.remove(PASS_KEY);
+    S.loadedOnce = false;
+    openPass(PASS_WRONG);
+  }
+
+  async function submitPass(e) {
+    e.preventDefault();
+    if (gate.busy) return;
+    const v = $('#pass-input').value.trim();
+    const er = $('#pass-error');
+    if (!v) { er.textContent = '合言葉を入れてください'; er.hidden = false; $('#pass-input').focus(); return; }
+    gate.busy = true;
+    const btn = $('#pass-submit');
+    btn.disabled = true;
+    btn.textContent = '確かめています';
+    er.hidden = true;
+    S.pass = v;
+    try {
+      const r = await api('list');   // 一覧を取れれば、合言葉が正しい
+      store.set(PASS_KEY, v);
+      $('#pass-dialog').close();
+      applyList(r);
+      renderAll();
+      if (!S.me) openWho();
+    } catch (ex) {
+      if (ex.code === 'bad_passcode') return; // badPasscode() が入力画面を出し直す
+      S.pass = '';
+      er.textContent = ex.code === 'network' || ex.code === 'bad_response'
+        ? '通信できませんでした。通信を確認して、もう一度「入る」を押してください'
+        : (ex.message && ex.message !== ex.code ? ex.message : '確かめられませんでした。少し待ってから、もう一度押してください');
+      er.hidden = false;
+      btn.disabled = false;
+      btn.textContent = '入る';
+      gate.busy = false;
+    }
+  }
+
+  // ───────────── 画面の切り替え（行きたい場所／準備／お金） ─────────────
+  const TAB_IDS = ['places', 'prep', 'money'];
+  const tabs = {}; // 'prep' / 'money' が prep.js / money.js から { show, load } を登録する
+
+  function setTab(name, focusTab) {
+    if (!TAB_IDS.includes(name)) return;
+    S.tab = name;
+    document.body.dataset.tab = name;
+    $('#app').dataset.tab = name;
+    TAB_IDS.forEach((id) => {
+      const t = $('#tab-' + id);
+      t.setAttribute('aria-selected', String(id === name));
+      t.tabIndex = id === name ? 0 : -1;
+    });
+    $('#panel-places').hidden = name !== 'places';
+    $('#panel-prep').hidden = name !== 'prep';
+    $('#panel-money').hidden = name !== 'money';
+    if (focusTab) $('#tab-' + name).focus();
+    if (name === 'places') {
+      if (hasMap) requestAnimationFrame(() => map.invalidateSize({ animate: false }));
+    } else if (tabs[name]) {
+      tabs[name].show();
+    }
+  }
+
+  // 「最新にする」と、画面に戻ってきたときの読み直し：いま開いている画面だけ
+  function refresh() {
+    if (S.tab === 'places') return load();
+    return tabs[S.tab] ? tabs[S.tab].load() : null;
+  }
+
+  function setupTabs() {
+    TAB_IDS.forEach((id, i) => {
+      const t = $('#tab-' + id);
+      t.addEventListener('click', () => setTab(id));
+      t.addEventListener('keydown', (e) => {
+        const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+        if (d) { e.preventDefault(); setTab(TAB_IDS[(i + d + TAB_IDS.length) % TAB_IDS.length], true); }
+      });
+    });
+  }
+
+  // ───────────── 準備・お金の画面で使う共通部品 ─────────────
+  // 下から出てくるシート（切符の詳細と同じ見た目）
+  function makeSheet(id) {
+    const title = el('h2', { id: id + '-title' });
+    const closeBtn = el('button', { type: 'button', class: 'btn btn-sub' }, '閉じる');
+    const error = el('p', { class: 'form-error', role: 'alert', hidden: true });
+    const body = el('div', { class: 'sheet-body' });
+    const foot = el('div', { class: 'sheet-foot' });
+    const dlg = el('dialog', { class: 'sheet', id, 'aria-labelledby': id + '-title' },
+      el('div', { class: 'sheet-head' }, title, closeBtn), error, body, foot);
+    closeBtn.addEventListener('click', () => dlg.close());
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+    document.body.append(dlg);
+    return {
+      dlg, title, body, foot,
+      showError(msg) { error.textContent = msg || ''; error.hidden = !msg; },
+      open() { if (!dlg.open) dlg.showModal(); body.scrollTop = 0; }
+    };
+  }
+
+  const yen = (n) => '¥' + Number(n).toLocaleString('ja-JP');
+  const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
+  const ymd = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  // '2027-01-08' または '2027-01-08 10:00' → 日付・時刻（時刻はないことがある）
+  function parseDue(s) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?$/.exec(String(s || ''));
+    if (!m) return null;
+    const date = new Date(+m[1], +m[2] - 1, +m[3]);
+    return { date, time: m[4] !== undefined ? m[4] + ':' + m[5] : '', y: +m[1], mo: +m[2], d: +m[3] };
+  }
+  function fmtDay(date) { return date.getFullYear() + '/' + (date.getMonth() + 1) + '/' + date.getDate() + '(' + WEEK[date.getDay()] + ')'; }
+  function fmtStamp(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    const z = (n) => String(n).padStart(2, '0');
+    return z(d.getMonth() + 1) + '.' + z(d.getDate()) + ' ' + z(d.getHours()) + ':' + z(d.getMinutes());
+  }
+
   // ───────────── 初期化 ─────────────
+  function applyList(r) {
+    S.places = r.places.map(normPlace);
+    setRatings(r.ratings);
+    S.loadedOnce = true;
+    S.loadedAt = Date.now();
+    setStatus('');
+  }
+
+  function boot() {
+    if (!S.me) openWho();
+    load();
+  }
+
   function init() {
     S.me = PEOPLE.includes(store.get(STORE_KEY)) ? store.get(STORE_KEY) : null;
+    S.pass = store.get(PASS_KEY) || '';
     renderWho();
     initMap();
+    setupTabs();
+
+    gate.form.addEventListener('submit', submitPass);
+    $('#pass-dialog').addEventListener('cancel', (e) => e.preventDefault());
 
     $('#who-btn').addEventListener('click', openWho);
     $('#who-close').addEventListener('click', () => $('#who-dialog').close());
@@ -958,18 +1126,26 @@
     $('#fit-btn').addEventListener('click', fitMap);
     $('#place-cancel').addEventListener('click', cancelPlacing);
     $('#place-center').addEventListener('click', placeAtCenter);
-    $('#refresh-btn').addEventListener('click', load);
+    $('#refresh-btn').addEventListener('click', refresh);
     document.querySelectorAll('.seg').forEach((b) => b.addEventListener('click', () => { S.sort = b.dataset.sort; renderList(); }));
 
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && Date.now() - S.loadedAt > 3000) load();
+      if (!document.hidden && S.pass && Date.now() - S.loadedAt > 3000) refresh();
     });
 
+    document.body.dataset.tab = 'places';
     renderAll();
     setupMapShrink();
-    if (!S.me) openWho();
-    load();
+    if (!API_URL) { load(); return; }          // 未設定：その旨を出すだけ
+    if (!S.pass) { openPass(''); return; }     // 合言葉が先。名前（あなたは誰？）はそのあと
+    boot();
   }
+
+  // 準備・お金の画面（prep.js / money.js）が使う
+  window.TRIP = {
+    $, el, PEOPLE, PROPOSERS, S, api, toast, errorText, store, makeSheet, openWho, tabs, setTab,
+    yen, ymd, parseDue, fmtDay, fmtStamp, pad, safeHttp, hasApi: !!API_URL
+  };
 
   init();
 })();
