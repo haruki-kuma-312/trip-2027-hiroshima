@@ -34,6 +34,8 @@
 @supports (height: 1dvh) { :root { --map-h: 25dvh; } }
 
 *, *::before, *::after { box-sizing: border-box; }
+/* すばやく2回押しても拡大にならないように（パンチの連打・ボタンの反応を速く） */
+button, a, input, label, select, textarea, [role="tab"] { touch-action: manipulation; }
 html, body { height: 100%; margin: 0; overscroll-behavior: none; }
 body {
   background: var(--mist);
@@ -60,10 +62,10 @@ h1, h2, p { margin: 0; }
 .app {
   height: 100vh; height: 100dvh;
   display: grid;
-  grid-template-rows: 44px 44px var(--map-h) 50px minmax(0, 1fr) auto;
+  grid-template-rows: 44px 45px var(--map-h) 54px minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
 }
-.app:not([data-tab="places"]) { grid-template-rows: 44px 44px minmax(0, 1fr); }
+.app:not([data-tab="places"]) { grid-template-rows: 44px 45px minmax(0, 1fr); }
 .panel-places { display: contents; } /* 地図・絞り込み・一覧・発券ボタンは、これまでどおり .app の直下として並べる */
 .bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -124,7 +126,7 @@ h1, h2, p { margin: 0; }
 .sort { display: flex; flex: none; margin: 0 8px 0 0; }
 .chip-face {
   display: inline-flex; align-items: center; gap: 8px; flex: none;
-  min-height: 40px; padding: 0 10px; line-height: 1.4;
+  min-height: 44px; padding: 0 10px; line-height: 1.4;
   background: var(--paper); border: 1px solid var(--rule); color: var(--ink);
   white-space: nowrap;
 }
@@ -148,14 +150,14 @@ h1, h2, p { margin: 0; }
 /* ── 一覧 ───────────────────────── */
 .list-wrap { min-height: 0; overflow-y: auto; overscroll-behavior: none; -webkit-overflow-scrolling: touch; }
 .seg {
-  min-height: 40px; padding: 0 8px; background: transparent; border: 1px solid var(--ink);
+  min-height: 44px; padding: 0 8px; background: transparent; border: 1px solid var(--ink);
   font-size: var(--s-1); white-space: nowrap;
 }
 .seg + .seg { border-left: 0; }
 .seg[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
 .status { padding: 8px 12px 0; color: var(--ink-2); max-width: 40em; text-wrap: pretty; }
 .status.is-error { color: var(--ink); font-weight: 700; }
-.tickets { list-style: none; margin: 0; padding: 8px 10px calc(16px + var(--map-slack, 0px)); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: stretch; }
+.tickets { list-style: none; margin: 0; padding: 8px 10px 12px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: stretch; }
 .tickets > li { scroll-margin: 12px; }
 .empty { padding: 24px 16px 32px; max-width: 40em; }
 
@@ -221,7 +223,7 @@ h1, h2, p { margin: 0; }
 /* ── ボタン・入力 ───────────────────────── */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; text-align: center; gap: 8px;
-  min-height: 40px; padding: 0 14px; border: 1px solid var(--ink); background: var(--paper); color: var(--ink);
+  min-height: 44px; padding: 0 14px; border: 1px solid var(--ink); background: var(--paper); color: var(--ink);
   font-weight: 700; letter-spacing: 0.04em; line-height: 1.3; text-decoration: none;
 }
 .btn-main { background: var(--ink); color: var(--paper); min-height: 48px; width: 100%; }
@@ -318,6 +320,9 @@ dialog::backdrop { background: rgba(30, 43, 51, 0.5); }
 .hole-big.off::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--ink-2); }
 .hole-btn { width: 44px; height: 44px; padding: 0; border: 0; background: transparent; display: grid; place-items: center; }
 .hole-btn:disabled { cursor: progress; }
+/* 押した瞬間に分かるように（保存の返事は待たない） */
+.hole-btn:active .hole-big { transform: scale(0.82); }
+.hole-big { transition: transform 0.08s ease-out; }
 .vote-count { padding-left: 6px; }
 .hint { font-size: var(--s-1); color: var(--ink-2); line-height: 1.6; margin: 4px 0 12px; max-width: 40em; }
 .fares { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
@@ -353,8 +358,8 @@ dialog::backdrop { background: rgba(30, 43, 51, 0.5); }
 
 /* ── 広い画面（スマホ優先。PCは最低限） ───────────────────────── */
 @media (min-width: 900px) {
-  .app { grid-template-columns: minmax(0, 1fr) 460px; grid-template-rows: 44px 44px 50px minmax(0, 1fr) auto; }
-  .app:not([data-tab="places"]) { grid-template-columns: minmax(0, 1fr); grid-template-rows: 44px 44px minmax(0, 1fr); }
+  .app { grid-template-columns: minmax(0, 1fr) 460px; grid-template-rows: 44px 45px 54px minmax(0, 1fr) auto; }
+  .app:not([data-tab="places"]) { grid-template-columns: minmax(0, 1fr); grid-template-rows: 44px 45px minmax(0, 1fr); }
   .bar { grid-column: 1 / -1; grid-row: 1; }
   .tabs { grid-column: 1 / -1; grid-row: 2; }
   .map-wrap { grid-column: 1; grid-row: 3 / 6; }
@@ -380,7 +385,8 @@ dialog::backdrop { background: rgba(30, 43, 51, 0.5); }
 
 
 /* ── 画面の切り替え（タブ） ───────────────────────── */
-.tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: 1px solid var(--ink); }
+.tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: 1px solid var(--ink); position: relative; z-index: 1; min-height: 0; }
+.tabs .tab { min-height: 0; height: 100%; } /* 行の高さ（44px）の中に、下線まで収める */
 .tab {
   min-height: 44px; padding: 0 8px; background: var(--paper); color: var(--ink); border: 0; border-right: 1px solid var(--ink);
   font-weight: 700; letter-spacing: 0.04em; line-height: 1.3; white-space: nowrap;
@@ -533,3 +539,43 @@ body:not([data-tab="places"]) .toast { bottom: calc(16px + env(safe-area-inset-b
 .tickets .holes { gap: 1px; }
 .tickets .tk-aside { grid-column: 1 / -1; grid-row: auto; flex-direction: row; justify-content: space-between; align-items: baseline; margin-top: 1px; font-size: 12px; }
 .tickets .avg-num, .tickets .fare-print { font-size: var(--s-1); }
+
+/* ── 切符らしい文字：券面・見出し・タブ・金額は、ドットの印字（DotGothic16）に ─────────
+   本文・メモ・入力欄・説明は読みやすさを優先して BIZ UDPゴシックのまま。
+   DotGothic16 は太字がないので、ブラウザが太字を作らないようにする（にじむため）。 */
+.tk-name, .bar-title h1, .bar-title p, .tab, .sec-head h2, .who-dialog h2, .sheet-head h2,
+.poll-q, .btn-main, .exp-amt, .lock-msg {
+  font-family: var(--ff-dot); font-weight: 400; font-synthesis: none; letter-spacing: 0.04em;
+}
+.tk-name { letter-spacing: 0.02em; }
+.tickets .tk-name { font-size: 1.0625rem; }
+.bar-title h1 { font-size: var(--s1); }
+.tab { font-size: var(--s0); }
+.sec-head h2 { font-size: var(--s2); }
+
+/* ── 地図の全画面切り替え（右下。四隅のカギ） ───────────────────────── */
+.map-fs { top: auto; right: 8px; bottom: 8px; display: grid; place-items: center; padding: 0; width: 44px; height: 44px; color: var(--ink); }
+.map-fs .fs-close { display: none; }
+.map-full .map-fs .fs-open { display: none; }
+.map-full .map-fs .fs-close { display: block; }
+.map-full .map-wrap {
+  position: fixed; z-index: 1000; inset: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border: 0;
+}
+.map-full .map-fs { bottom: calc(12px + env(safe-area-inset-bottom)); right: calc(12px + env(safe-area-inset-right)); }
+.map-full .leaflet-top.leaflet-left { top: env(safe-area-inset-top); left: env(safe-area-inset-left); }
+/* ピンを置いているあいだは、下の案内と重ならないよう切り替えボタンを隠す（終わると元に戻る） */
+.map-wrap.placing .map-fs { display: none; }
+.map-full .place-banner { bottom: calc(12px + env(safe-area-inset-bottom)); }
+
+/* 地図の出典（地図の上には出さず、一覧のいちばん下に小さく） */
+.credit { margin: 0; padding: 4px 12px calc(16px + var(--map-slack, 0px)); font-size: var(--s-1); color: var(--ink-2); line-height: 1.6; }
+.credit a { color: var(--ink-2); }
+
+/* ブラウザ標準のままの部分も、切符の色に */
+::selection { background: var(--ink); color: var(--paper); }
+.list-wrap, .panel, .sheet-body { scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }
+.leaflet-bar a { display: grid !important; place-items: center; }
+.tk-name { text-wrap: balance; } /* 名前の最後の1文字だけが次の行に落ちないように */
+.poll-q { font-size: 1.0625rem; } /* ドット文字は太字がないぶん、少し大きくして選択肢より目立たせる */

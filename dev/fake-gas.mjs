@@ -17,6 +17,8 @@ class Sheet {
     return {
       getValues() { return Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => ((sh.grid[r - 1 + i] || [])[c - 1 + j] ?? ''))); },
       setValues(vals) { vals.forEach((row, i) => { const g = (sh.grid[r - 1 + i] = sh.grid[r - 1 + i] || []); row.forEach((v, j) => { g[c - 1 + j] = v; }); }); },
+      setValue(v) { this.setValues([[v]]); },
+      getValue() { return this.getValues()[0][0]; },
       setNumberFormat() {}, setNumberFormats() {}
     };
   }

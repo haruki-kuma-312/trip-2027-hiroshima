@@ -39,7 +39,12 @@
   <div class="panel-places" id="panel-places" role="tabpanel" aria-labelledby="tab-places">
   <section class="map-wrap" aria-label="地図">
     <div id="map"></div>
-    <button type="button" class="map-btn map-fit" id="fit-btn">全体を見る</button>
+    <button type="button" class="map-btn map-fs" id="fs-btn" aria-pressed="false" aria-label="地図を全画面にする">
+      <!-- 全画面にする：四隅のカギが外向き -->
+      <svg class="fs-open" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/></svg>
+      <!-- 元に戻す：四隅のカギが内向き -->
+      <svg class="fs-close" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M9 3v6H3M21 9h-6V3M15 21v-6h6M3 15h6v6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/></svg>
+    </button>
     <div class="place-banner" id="place-banner" role="alert" hidden>
       <p id="place-banner-text"></p>
       <span class="place-actions"><button type="button" class="btn btn-sub" id="place-center">地図の中心に置く</button><button type="button" class="btn btn-sub" id="place-cancel">やめる</button></span>
@@ -58,6 +63,7 @@
     <p class="status" id="status" role="status"></p>
     <ol class="tickets" id="tickets"></ol>
     <p class="empty" id="empty" hidden></p>
+    <p class="credit">地図：国土地理院（<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>・<a href="https://github.com/dataofjapan/land" target="_blank" rel="noopener">地球地図日本</a>）</p>
   </main>
 
   <div class="cta">

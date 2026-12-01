@@ -130,6 +130,7 @@
       m.get(id)[r.person] = Number(r.stars);
     });
     S.ratings = m;
+    if (typeof keepPendingRates === 'function') keepPendingRates();
   }
   const starsOf = (id, person) => (S.ratings.get(Number(id)) || {})[person] || 0;
   function avgOf(id) {
@@ -228,15 +229,14 @@
     map.getPane('shape').style.zIndex = 150; // 地図タイル（200）の下。拡大して詳細な地図が出ると、隠れる
     map.createPane('shapeLabel');
     map.getPane('shapeLabel').style.zIndex = 160; // 県名。デフォルメ地図の上、ピンの下
-    L.control.zoom({ position: 'topleft', zoomInTitle: '拡大', zoomOutTitle: '縮小' }).addTo(map);
-    L.control.attribution({ prefix: '<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>' }).addTo(map);
+    L.control.zoom({ position: 'topleft', zoomInTitle: '拡大', zoomOutTitle: '縮小',
+      zoomInText: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/></svg>', zoomOutText: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/></svg>' }).addTo(map); // 全画面ボタンと同じ線の太さ
     loadShapes();
     // 静かな地図：国土地理院の白地図（ズーム14まで）。白地図がないズーム15以上は淡色地図に切り替える
     const GSI = 'https://cyberjapandata.gsi.go.jp/xyz/';
     L.tileLayer(GSI + 'blank/{z}/{x}/{y}.png', {
-      minZoom: DETAIL_ZOOM, maxZoom: 14,
-      attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>・<a href="https://github.com/dataofjapan/land" target="_blank" rel="noopener">地球地図日本</a>'
-    }).addTo(map);
+      minZoom: DETAIL_ZOOM, maxZoom: 14
+    }).addTo(map); // 出典は地図の上に出さず、一覧のいちばん下に書く（.credit）
     L.tileLayer(GSI + 'pale/{z}/{x}/{y}.png', { minZoom: 15, maxZoom: 18 }).addTo(map);
     markerLayer.addTo(map);
     map.on('click', onMapClick);
@@ -299,7 +299,11 @@
         icon: pinIcon(p, p.id === S.selected), title: p.name, alt: p.name, keyboard: true,
         zIndexOffset: p.id === S.selected ? 1000 : 0
       });
-      m.on('click', () => { if (!S.placing) select(p.id, { scroll: true }); });
+      m.on('click', () => {
+        if (S.placing) return;
+        select(p.id, { scroll: true });
+        if (isFull()) openDetail(p.id, null, 'view'); // 全画面では一覧が見えないので、切符をそのまま開く
+      });
       m.addTo(markerLayer);
       markers.set(p.id, m);
     });
@@ -648,7 +652,7 @@
             if (mine) {
               row.append(el('button', {
                 type: 'button', class: 'hole-btn', 'data-n': i, 'aria-label': person + ' ' + i + '/5にする',
-                'aria-pressed': String(i === n), 'aria-disabled': D.busy ? 'true' : false,
+                'aria-pressed': String(i === n),
                 onclick: () => punch(i)
               }, hole));
             } else {
@@ -774,28 +778,58 @@
     return [tk, mapSection];
   }
 
-  async function punch(n) {
+  // パンチは押した瞬間に画面へ反映し、保存は後ろで行う。
+  // 保存の返事を待たずに続けて押せる。送信中に押し直したら、最後の値だけを送る（途中の値は送らない）。
+  const rateQ = new Map(); // placeId -> { want, saved, sending }
+  function setMine(id, stars) {
+    const now = Object.assign({}, S.ratings.get(id) || {});
+    if (stars) now[S.me] = stars; else delete now[S.me];
+    S.ratings.set(id, now);
+  }
+  function afterRate(id) {
     const D = S.detail;
-    if (!D || D.busy || !S.me) return;
-    const cur = starsOf(D.id, S.me);
-    const next = cur === n ? 0 : n;
-    const prev = Object.assign({}, S.ratings.get(D.id) || {});
-    const now = Object.assign({}, prev);
-    if (next) now[S.me] = next; else delete now[S.me];
-    S.ratings.set(D.id, now);
-    D.busy = true;
-    D.renderVotes();
+    if (D && D.id === id && D.renderVotes) D.renderVotes();
     renderList();
-    try {
-      await api('rate', { placeId: D.id, person: S.me, stars: next });
-    } catch (e) {
-      S.ratings.set(D.id, prev);
-      showDetailError(errorText(e, 'パンチ').replace('入力した内容は残っています。', ''));
-    } finally {
-      D.busy = false;
-      D.renderVotes();
-      renderList();
+  }
+  function punch(n) {
+    const D = S.detail;
+    if (!D || !S.me) return;
+    const id = D.id;
+    const cur = starsOf(id, S.me);
+    const next = cur === n ? 0 : n;
+    let q = rateQ.get(id);
+    if (!q) { q = { saved: cur, sending: false, me: S.me }; rateQ.set(id, q); }
+    q.want = next;
+    setMine(id, next);
+    showDetailError('');
+    afterRate(id);
+    if (!q.sending) flushRate(id);
+  }
+  async function flushRate(id) {
+    const q = rateQ.get(id);
+    q.sending = true;
+    while (q.want !== q.saved) {
+      const v = q.want;
+      try {
+        await api('rate', { placeId: id, person: q.me, stars: v });
+        q.saved = v;
+      } catch (e) {
+        // 失敗：最後に保存できた値へ戻す
+        q.want = q.saved;
+        if (S.me === q.me) setMine(id, q.saved);
+        afterRate(id);
+        if (e.code !== 'bad_passcode') {
+          const msg = errorText(e, 'パンチ').replace('入力した内容は残っています。', '');
+          if (S.detail && S.detail.id === id) showDetailError(msg); else toast(msg);
+        }
+        break;
+      }
     }
+    rateQ.delete(id);
+  }
+  // 読み込み直したときに、まだ保存中のパンチを上書きで消さない
+  function keepPendingRates() {
+    rateQ.forEach((q, id) => { if (S.me === q.me) setMine(id, q.want); });
   }
 
   // ピン：リンク・場所名・地図タップ
@@ -856,7 +890,8 @@
     S.detail = null;
     $('#place-banner-text').textContent = msg;
     $('#place-banner').hidden = false;
-    $('.map-fit').hidden = true;
+    S.fsBeforePlacing = isFull();
+    setFull(true); // ピンを置くあいだは、地図を全画面に（狭い地図では置きにくいため）
     $('.map-wrap').classList.add('placing');
     const p = byId(S.placing.id);
     if (p && hasPin(p)) map.setView([p.lat, p.lng], Math.max(map.getZoom(), 9), { animate: false });
@@ -866,8 +901,8 @@
     const pl = S.placing;
     S.placing = null;
     $('#place-banner').hidden = true;
-    $('.map-fit').hidden = false;
     $('.map-wrap').classList.remove('placing');
+    if (pl) setFull(!!S.fsBeforePlacing);
     return pl;
   }
 
@@ -974,6 +1009,22 @@
   }
 
   // ───────────── スマホ幅：一覧をスクロールすると地図が縮む（25% → 16%。タブの行が増えたぶん、前より詰めた） ─────────────
+  // 地図の全画面：画面いっぱいに広げる（iPhone の Safari は要素の全画面表示に対応しないので、CSSで広げる）
+  const isFull = () => $('#app').classList.contains('map-full');
+  function setFull(on) {
+    const app = $('#app');
+    if (on === isFull()) return;
+    app.classList.toggle('map-full', on);
+    const b = $('#fs-btn');
+    b.setAttribute('aria-pressed', String(on));
+    b.setAttribute('aria-label', on ? '地図の全画面をやめる' : '地図を全画面にする');
+    if (map) {
+      const c = map.getCenter(), z = map.getZoom();
+      map.invalidateSize({ animate: false });
+      map.setView(c, z, { animate: false }); // 広げても、見ていた場所を中心のまま
+    }
+  }
+
   function setupMapShrink() {
     const mq = window.matchMedia('(max-width: 899px)');
     const app = $('#app');
@@ -1037,6 +1088,8 @@
     document.querySelectorAll('dialog[open]').forEach((d) => { if (d.id !== 'pass-dialog') d.close(); });
     hideToast();
     // 画面に残っているデータも消す（別の人に端末を渡しても見えない）
+    if (S.placing) leavePlacing();
+    setFull(false);
     S.places = []; S.ratings = new Map(); S.selected = null; S.loadedOnce = false;
     document.dispatchEvent(new CustomEvent('trip:lock'));
   }
@@ -1214,7 +1267,10 @@
       }
     });
 
-    $('#fit-btn').addEventListener('click', fitMap);
+    $('#fs-btn').addEventListener('click', () => setFull(!isFull()));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && isFull() && !S.placing && !document.querySelector('dialog[open]')) setFull(false);
+    });
     $('#place-cancel').addEventListener('click', cancelPlacing);
     $('#place-center').addEventListener('click', placeAtCenter);
     $('#refresh-btn').addEventListener('click', refresh);

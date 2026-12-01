@@ -127,5 +127,15 @@ t('行きたい度（既存）', call('rate', { placeId: r.place.id, person: '�
 t('一覧（既存）', call('list').places.length, 1);
 t('一覧に準備のデータは混ざらない', Object.keys(call('list')).sort(), ['ok', 'places', 'ratings']);
 
+// ── パンチ（行きたい度）：付ける・付け直す・外す ──
+{
+  const pl = call('create', { place: { name: 'テスト用の切符', proposer: 'てつ' } }).place;
+  const mine = () => call('list').ratings.filter((r) => Number(r.placeId) === pl.id && r.person === 'てつ').map((r) => Number(r.stars));
+  t('パンチ：付ける', [call('rate', { placeId: pl.id, person: 'てつ', stars: 2 }).ok, mine()], [true, [2]]);
+  t('パンチ：付け直す', [call('rate', { placeId: pl.id, person: 'てつ', stars: 5 }).ok, mine()], [true, [5]]);
+  t('パンチ：外す', [call('rate', { placeId: pl.id, person: 'てつ', stars: 0 }).ok, mine()], [true, []]);
+  t('パンチ：6は不可', call('rate', { placeId: pl.id, person: 'てつ', stars: 6 }).error, 'invalid');
+}
+
 console.log(fails ? `\n${fails} 件失敗` : '\nすべて成功');
 process.exit(fails ? 1 : 0);
