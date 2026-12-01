@@ -482,6 +482,7 @@
     }
   }
 
+  document.addEventListener('trip:lock', () => { P.polls = []; P.options = []; P.votes = []; P.tasks = []; P.loaded = false; P.drafts = {}; root.replaceChildren(); });
   document.addEventListener('trip:me', () => { if (P.loaded && S.tab === 'prep') render(); });
 
   T.tabs.prep = { show, load };

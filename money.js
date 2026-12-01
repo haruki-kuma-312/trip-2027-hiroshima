@@ -295,6 +295,7 @@
     }
   }
 
+  document.addEventListener('trip:lock', () => { M.expenses = []; M.settlements = []; M.loaded = false; root.replaceChildren(); });
   document.addEventListener('trip:me', () => { if (M.loaded && S.tab === 'money') render(); });
   document.addEventListener('trip:tasks', () => { if (M.loaded && S.tab === 'money') render(); });
 

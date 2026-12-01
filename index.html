@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>2027年3月 広島・瀬戸内 行きたい場所</title>
+<title>旅の予定</title>
 <meta name="theme-color" content="#F2F5F6">
 <meta name="robots" content="noindex, nofollow">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -12,7 +12,8 @@
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="locked">
+<p class="lock-msg" id="lock-msg" role="status"></p>
 
 <div class="app" id="app" data-tab="places">
   <header class="bar">
@@ -81,7 +82,11 @@
     <p class="form-error" id="pass-error" role="alert" hidden></p>
     <div class="field">
       <label for="pass-input">合言葉</label>
-      <input type="password" id="pass-input" name="passcode" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="100" required>
+      <input type="password" id="pass-input" name="passcode" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="100" required>
+    </div>
+    <div class="check-line pass-show">
+      <input type="checkbox" id="pass-show">
+      <label for="pass-show">合言葉を表示して入力する</label>
     </div>
     <button type="submit" class="btn btn-main" id="pass-submit">入る</button>
   </form>

@@ -189,13 +189,14 @@
       el('span', { class: 'tk-main' },
         el('span', { class: 'tk-top print' }, el('span', null, 'No.' + pad(p.id)), el('span', null, p.category)),
         el('span', { class: 'tk-name' }, p.name),
-        hasPin(p) ? null : el('span', { class: 'tk-pin print' }, 'ピン未設定 ─ 地図リンク待ち'),
+        hasPin(p) ? null : el('span', { class: 'tk-pin print' }, 'ピン未設定', el('span', { class: 'wide-only' }, ' ─ 地図リンク待ち')),
         stampEl(p.proposer)
       ),
       el('span', { class: 'tk-perf', 'aria-hidden': 'true' }),
       el('span', { class: 'tk-sub print' },
         PEOPLE.map((person) => el('span', { class: 'vote', role: 'img', 'aria-label': ratingLabel(person, p.id) },
-          el('span', { class: 'vote-name print' }, person), holesEl(starsOf(p.id, person)))),
+          el('span', { class: 'vote-name print' }, el('span', { class: 'wide-only' }, person), el('span', { class: 'compact-only', title: person }, person.slice(0, 1))),
+          holesEl(starsOf(p.id, person)))),
         asideEl(p))
     );
     if (interactive) {
@@ -216,21 +217,69 @@
   const markerLayer = hasMap ? L.layerGroup() : null;
   const markers = new Map();
 
+  const SHAPE_URL = 'data/japan-simple.json'; // 都道府県境を間引いたデフォルメ地図（dev/build-map.py で作る）
+  const DETAIL_ZOOM = 11;                     // これ以上に拡大すると、地理院の白地図に切り替わる
+  const LABEL_MAX_ZOOM = 9.5;                 // 県名を出すのは、このズームまで
+
   function initMap() {
-    if (!hasMap) return;
+    if (!hasMap || map) return;
     map = L.map('map', { zoomControl: false, attributionControl: false, minZoom: 5, maxZoom: 18, zoomSnap: 0.5 }).fitBounds(SETOUCHI, { padding: [24, 24], animate: false });
+    map.createPane('shape');
+    map.getPane('shape').style.zIndex = 150; // 地図タイル（200）の下。拡大して詳細な地図が出ると、隠れる
+    map.createPane('shapeLabel');
+    map.getPane('shapeLabel').style.zIndex = 160; // 県名。デフォルメ地図の上、ピンの下
     L.control.zoom({ position: 'topleft', zoomInTitle: '拡大', zoomOutTitle: '縮小' }).addTo(map);
     L.control.attribution({ prefix: '<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>' }).addTo(map);
+    loadShapes();
     // 静かな地図：国土地理院の白地図（ズーム14まで）。白地図がないズーム15以上は淡色地図に切り替える
     const GSI = 'https://cyberjapandata.gsi.go.jp/xyz/';
     L.tileLayer(GSI + 'blank/{z}/{x}/{y}.png', {
-      minZoom: 5, maxZoom: 14,
-      attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル（白地図・淡色地図）</a>'
+      minZoom: DETAIL_ZOOM, maxZoom: 14,
+      attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>・<a href="https://github.com/dataofjapan/land" target="_blank" rel="noopener">地球地図日本</a>'
     }).addTo(map);
     L.tileLayer(GSI + 'pale/{z}/{x}/{y}.png', { minZoom: 15, maxZoom: 18 }).addTo(map);
     markerLayer.addTo(map);
     map.on('click', onMapClick);
-    window.addEventListener('resize', () => map.invalidateSize());
+    window.addEventListener('resize', () => { if (map) map.invalidateSize(); });
+  }
+
+  // デフォルメ地図：海岸線と県境だけの白い地図に、県名を添える。細かい島や地名は出さない
+  function loadShapes() {
+    fetch(SHAPE_URL).then((r) => r.json()).then((geo) => {
+      if (!map) return;
+      L.geoJSON(geo, {
+        pane: 'shape', interactive: false,
+        style: { color: '#7C8A92', weight: 1, fillColor: '#FCFDFD', fillOpacity: 1, lineJoin: 'round' }
+      }).addTo(map);
+      const labels = L.layerGroup();
+      geo.features.forEach((f) => {
+        if (![28, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 44].includes(f.properties.id)) return;
+        const c = labelPoint(f.geometry);
+        labels.addLayer(L.marker(c, {
+          pane: 'shapeLabel', interactive: false, keyboard: false,
+          icon: L.divIcon({ className: 'pref-label', html: f.properties.name, iconSize: [60, 16], iconAnchor: [30, 8] })
+        }));
+      });
+      const sync = () => { if (map.getZoom() <= LABEL_MAX_ZOOM) labels.addTo(map); else labels.remove(); };
+      map.on('zoomend', sync);
+      sync();
+    }).catch(() => { /* 取れなくても、ピンと切符は使える */ });
+  }
+
+  // 県名を置く場所：いちばん大きい陸地の、重心
+  function labelPoint(g) {
+    let best = null, bestA = -1;
+    g.coordinates.forEach((poly) => {
+      const r = poly[0];
+      let a = 0, cx = 0, cy = 0;
+      for (let i = 0; i < r.length - 1; i++) {
+        const f = r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1];
+        a += f; cx += (r[i][0] + r[i + 1][0]) * f; cy += (r[i][1] + r[i + 1][1]) * f;
+      }
+      a /= 2;
+      if (Math.abs(a) > bestA) { bestA = Math.abs(a); best = [cy / (6 * a), cx / (6 * a)]; }
+    });
+    return best;
   }
 
   function pinIcon(p, selected) {
@@ -242,7 +291,7 @@
   }
 
   function renderMap() {
-    if (!hasMap) return;
+    if (!map) return;
     markerLayer.clearLayers();
     markers.clear();
     visiblePlaces().filter(hasPin).forEach((p) => {
@@ -265,7 +314,7 @@
   }
 
   function fitMap() {
-    if (!hasMap) return;
+    if (!map) return;
     map.invalidateSize();
     const pts = visiblePlaces().filter(hasPin).map((p) => [p.lat, p.lng]);
     if (!pts.length) map.fitBounds(SETOUCHI, { padding: [24, 24], animate: false });
@@ -276,6 +325,7 @@
   // ───────────── 一覧の描画 ─────────────
   function renderChips() {
     const wrap = $('#chips');
+    const keep = wrap.scrollLeft; // 描き直しても、横の位置を戻さない
     wrap.replaceChildren();
     ['全部'].concat(CATS).forEach((c) => {
       wrap.append(el('button', {
@@ -284,7 +334,22 @@
         onclick: () => { S.filter = c; renderAll(); fitMap(); }
       }, c === '全部' ? null : el('i', { class: 'sw', 'aria-hidden': 'true' }), c));
     });
+    wrap.scrollLeft = keep;
+    const on = wrap.querySelector('[aria-pressed="true"]');
+    if (on) { // 選んだ分類が端で切れていたら、見える位置まで寄せる
+      const a = on.offsetLeft - 12, b = on.offsetLeft + on.offsetWidth + 12;
+      if (a < wrap.scrollLeft) wrap.scrollLeft = Math.max(0, a);
+      else if (b > wrap.scrollLeft + wrap.clientWidth) wrap.scrollLeft = b - wrap.clientWidth;
+    }
+    chipsEdge();
   }
+  // 右に続きがあるあいだだけ、端を薄れさせる（スクロールバーは隠している）
+  function chipsEdge() {
+    const w = $('#chips');
+    w.classList.toggle('at-end', w.scrollLeft + w.clientWidth >= w.scrollWidth - 2);
+  }
+
+  $('#chips').addEventListener('scroll', chipsEdge, { passive: true });
 
   function renderList() {
     const list = visiblePlaces();
@@ -326,7 +391,7 @@
       const li = $('#tickets li[data-id="' + id + '"]');
       if (li) li.scrollIntoView({ block: 'nearest', behavior: REDUCED ? 'auto' : 'smooth' });
     }
-    if (opt && opt.pan && hasMap) {
+    if (opt && opt.pan && map) {
       const p = byId(id);
       if (p && hasPin(p)) map.panTo([p.lat, p.lng], { animate: !REDUCED });
     }
@@ -346,6 +411,7 @@
     btn.disabled = true;
     btn.setAttribute('aria-busy', 'true');
     if (!S.loadedOnce) setStatus('切符を読み込んでいます');
+    let relock = false;
     try {
       const r = await api('list');
       S.places = r.places.map(normPlace);
@@ -355,7 +421,7 @@
       setStatus('');
     } catch (e) {
       if (e.code === 'bad_passcode') {
-        // 入力画面に戻したので、ここでは何も出さない
+        relock = true; // 入力画面に戻したので、ここでは何も出さない
       } else if (e.code === 'no_passcode') {
         setStatus(e.message, true);
       } else if (e.code === 'not_configured') {
@@ -368,6 +434,7 @@
       S.loading = false;
       btn.disabled = false;
       btn.removeAttribute('aria-busy');
+      if (!relock) unlockUI();
       renderAll();
       if (S.detail) S.detail.renderVotes();
     }
@@ -906,7 +973,7 @@
     detail.dlg.close();
   }
 
-  // ───────────── スマホ幅：一覧をスクロールすると地図が縮む（27% → 17%。タブの行が増えたぶん、前より少し詰めた） ─────────────
+  // ───────────── スマホ幅：一覧をスクロールすると地図が縮む（25% → 16%。タブの行が増えたぶん、前より詰めた） ─────────────
   function setupMapShrink() {
     const mq = window.matchMedia('(max-width: 899px)');
     const app = $('#app');
@@ -917,15 +984,15 @@
       if (!mq.matches) {
         app.style.removeProperty('--map-h');
         app.style.removeProperty('--map-slack');
-        if (hasMap) map.invalidateSize({ animate: false });
+        if (map) map.invalidateSize({ animate: false });
         return;
       }
       const H = window.innerHeight;
-      const max = H * 0.27, min = H * 0.17;
+      const max = H * 0.25, min = H * 0.16;
       const p = Math.min(1, lw.scrollTop / 120);
       app.style.setProperty('--map-h', (max - (max - min) * p).toFixed(1) + 'px');
       app.style.setProperty('--map-slack', (max - min).toFixed(1) + 'px'); // 縮んだぶん一覧が伸びても、下端で揺れないための余白
-      if (hasMap) map.invalidateSize({ animate: false });
+      if (map) map.invalidateSize({ animate: false });
     }
     lw.addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(apply); } }, { passive: true });
     window.addEventListener('resize', apply);
@@ -941,6 +1008,8 @@
   function openPass(msg) {
     const d = $('#pass-dialog');
     $('#pass-input').value = '';
+    $('#pass-input').type = 'password';
+    $('#pass-show').checked = false;
     const er = $('#pass-error');
     er.textContent = msg || '';
     er.hidden = !msg;
@@ -951,11 +1020,32 @@
     $('#pass-input').focus();
   }
 
+  // 合言葉を確かめるまでは、メインの画面（タイトル・地図・切符・タブ）を一切出さない。
+  // 地図もここで初めて作る（合言葉がない人の端末では、地図のデータすら読み込まない）。
+  const APP_TITLE = '2027年3月 広島・瀬戸内 行きたい場所';
+  function unlockUI() {
+    document.body.classList.remove('locked');
+    document.title = APP_TITLE;
+    $('#lock-msg').textContent = '';
+    initMap();
+    if (map) map.invalidateSize({ animate: false });
+  }
+  function lockUI(msg) {
+    document.body.classList.add('locked');
+    document.title = '旅の予定';
+    $('#lock-msg').textContent = msg || '';
+    document.querySelectorAll('dialog[open]').forEach((d) => { if (d.id !== 'pass-dialog') d.close(); });
+    hideToast();
+    // 画面に残っているデータも消す（別の人に端末を渡しても見えない）
+    S.places = []; S.ratings = new Map(); S.selected = null; S.loadedOnce = false;
+    document.dispatchEvent(new CustomEvent('trip:lock'));
+  }
+
   // サーバーに「違う」と言われた：保存した値を消して入力画面に戻す
   function badPasscode() {
     S.pass = '';
     store.remove(PASS_KEY);
-    S.loadedOnce = false;
+    lockUI('');
     openPass(PASS_WRONG);
   }
 
@@ -975,6 +1065,7 @@
       const r = await api('list');   // 一覧を取れれば、合言葉が正しい
       store.set(PASS_KEY, v);
       $('#pass-dialog').close();
+      unlockUI();
       applyList(r);
       renderAll();
       if (!S.me) openWho();
@@ -1010,7 +1101,7 @@
     $('#panel-money').hidden = name !== 'money';
     if (focusTab) $('#tab-' + name).focus();
     if (name === 'places') {
-      if (hasMap) requestAnimationFrame(() => map.invalidateSize({ animate: false }));
+      if (map) requestAnimationFrame(() => map.invalidateSize({ animate: false }));
     } else if (tabs[name]) {
       tabs[name].show();
     }
@@ -1089,10 +1180,10 @@
     S.me = PEOPLE.includes(store.get(STORE_KEY)) ? store.get(STORE_KEY) : null;
     S.pass = store.get(PASS_KEY) || '';
     renderWho();
-    initMap();
     setupTabs();
 
     gate.form.addEventListener('submit', submitPass);
+    $('#pass-show').addEventListener('change', (e) => { $('#pass-input').type = e.target.checked ? 'text' : 'password'; });
     $('#pass-dialog').addEventListener('cancel', (e) => e.preventDefault());
 
     $('#who-btn').addEventListener('click', openWho);
@@ -1136,8 +1227,9 @@
     document.body.dataset.tab = 'places';
     renderAll();
     setupMapShrink();
-    if (!API_URL) { load(); return; }          // 未設定：その旨を出すだけ
-    if (!S.pass) { openPass(''); return; }     // 合言葉が先。名前（あなたは誰？）はそのあと
+    if (!API_URL) { unlockUI(); load(); return; }  // 未設定：その旨を出すだけ
+    if (!S.pass) { openPass(''); return; }         // 合言葉が先。名前（あなたは誰？）はそのあと
+    $('#lock-msg').textContent = '確認しています';
     boot();
   }
 
