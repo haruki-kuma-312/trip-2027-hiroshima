@@ -34,7 +34,7 @@
 @supports (height: 1dvh) { :root { --map-h: 25dvh; } }
 
 *, *::before, *::after { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; }
+html, body { height: 100%; margin: 0; overscroll-behavior: none; }
 body {
   background: var(--mist);
   color: var(--ink);
@@ -102,8 +102,8 @@ h1, h2, p { margin: 0; }
 .leaflet-control-attribution { font-size: 12px; line-height: 1.4; background: rgba(252, 253, 253, 0.88); color: var(--ink); padding: 1px 6px; }
 .leaflet-control-attribution a { color: var(--ink); }
 .pin-icon { display: grid; place-items: center; background: none; border: 0; }
-.pin { display: block; width: 20px; height: 20px; border-radius: 50%; background: var(--cat); border: 2px solid var(--ink); transition: transform 0.15s var(--ease); }
-.pin-icon.is-selected .pin { transform: scale(1.45); }
+.pin { display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--cat); border: 2px solid var(--ink); transition: transform 0.15s var(--ease); }
+.pin-icon.is-selected .pin { transform: scale(1.6); }
 .pin-icon:focus-visible { outline: 0; }
 .pin-icon:focus-visible .pin { outline: 3px solid var(--ink); outline-offset: 3px; }
 .map-wrap.placing #map { cursor: crosshair; }
@@ -146,7 +146,7 @@ h1, h2, p { margin: 0; }
 [data-cat="未分類"] { --cat: var(--c-none); }
 
 /* ── 一覧 ───────────────────────── */
-.list-wrap { min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.list-wrap { min-height: 0; overflow-y: auto; overscroll-behavior: none; -webkit-overflow-scrolling: touch; }
 .seg {
   min-height: 40px; padding: 0 8px; background: transparent; border: 1px solid var(--ink);
   font-size: var(--s-1); white-space: nowrap;
@@ -169,11 +169,11 @@ h1, h2, p { margin: 0; }
 .ticket[aria-current="true"] { outline: 2px solid var(--ink); outline-offset: 3px; }
 .ticket:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
 
-.tk-main { position: relative; display: block; padding: 6px 12px; isolation: isolate; }
+.tk-main { position: relative; display: block; padding: 6px 12px; isolation: isolate; border-top: 4px solid var(--cat); } /* 上の縁は分類の色をベタで */
 /* 地紋：カテゴリ色の細い斜線を、文字の邪魔にならない薄さで */
 .tk-main::before {
-  content: ""; position: absolute; inset: 0; z-index: -1; opacity: 0.24;
-  background: repeating-linear-gradient(45deg, var(--cat) 0 1px, transparent 1px 4px);
+  content: ""; position: absolute; inset: 0; z-index: -1; opacity: 0.5;
+  background: repeating-linear-gradient(45deg, var(--cat) 0 1.5px, transparent 1.5px 4.5px);
 }
 .tk-top { display: flex; gap: 12px; }
 .tk-name { display: block; margin: 0; padding-right: 60px; font-size: var(--s1); font-weight: 700; line-height: 1.3; letter-spacing: 0.01em; overflow-wrap: anywhere; }
@@ -280,7 +280,7 @@ dialog::backdrop { background: rgba(30, 43, 51, 0.5); }
 .head-actions { display: flex; gap: 8px; }
 .sheet > .form-error { flex: none; margin: 8px 16px 0; }
 .sheet-head h2 { font-size: var(--s0); font-weight: 700; line-height: 1.4; letter-spacing: 0.02em; }
-.sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 16px 24px; overscroll-behavior: contain; }
+.sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 16px 24px; overscroll-behavior: none; }
 .sheet-foot { flex: none; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--ink); background: var(--mist); }
 .foot-row { display: flex; gap: 12px; }
 .foot-row .btn-main { flex: 1; width: auto; }
@@ -396,7 +396,7 @@ body:not([data-tab="places"]) .toast { bottom: calc(16px + env(safe-area-inset-b
 .pass-dialog .field label { color: var(--ink); }
 
 /* ── 準備・お金：ドット文字を使わない、静かなリスト ───────────────────────── */
-.panel { min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.panel { min-height: 0; overflow-y: auto; overscroll-behavior: none; -webkit-overflow-scrolling: touch; }
 .panel-inner { max-width: 640px; margin: 0 auto; padding: 4px 16px 48px; }
 .panel-inner .status { padding: 8px 0 0; }
 .prep-sec { margin-top: 20px; }
