@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createGas } from './fake-gas.mjs';
+import { geocode, fakeFetch } from './fixtures.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8787);
@@ -16,21 +17,8 @@ const DELAY = Number(process.env.DELAY || 250); // GAS の遅さをまねる（m
 const PASSCODE = process.env.MOCK_PASSCODE || 'mock-pass';
 const EMPTY = process.env.MOCK_EMPTY === '1'; // 1 にすると、準備・お金のダミーデータを入れない
 
-// 地名 → 座標（本物は Maps サービスのジオコーダ）
-const GEO = {
-  '厳島神社': [34.2959, 132.3199], '下瀬美術館': [34.2252, 132.2345], '尾道駅': [34.4046, 133.195],
-  '直島': [34.4577, 133.9945], '地中美術館': [34.4476, 133.9971], '淡路島': [34.35, 134.85],
-  'しまなみ海道': [34.26, 133.12], '大鳴門橋': [34.2395, 134.6544], '多々羅大橋': [34.2573, 133.0977],
-  '原爆ドーム': [34.39553, 132.45355], '広島平和記念資料館': [34.39145, 132.45233],
-  '広島平和記念公園': [34.39284, 132.4524], '平和記念公園': [34.39284, 132.4524],
-  '倉敷美観地区': [34.5961, 133.7726], '柳井': [33.9631, 132.1019]
-};
-const geocode = (q) => {
-  const key = Object.keys(GEO).find((k) => String(q).includes(k));
-  return key ? { lat: GEO[key][0], lng: GEO[key][1] } : null;
-};
-
-const gas = createGas({ passcode: PASSCODE, geocode });
+// 地名→座標、Googleマップの短縮リンク、食べログのページは、dev/fixtures.mjs のダミー（本物の外部サービスは使わない）
+const gas = createGas({ passcode: PASSCODE, geocode, fetch: fakeFetch });
 const call = (action, extra = {}) => {
   const r = gas.post({ action, passcode: PASSCODE, ...extra });
   if (!r.ok) throw new Error(action + ': ' + JSON.stringify(r));

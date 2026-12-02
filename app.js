@@ -111,6 +111,7 @@
       category: CATS.includes(p.category) ? p.category : '未分類',
       proposer: PROPOSERS.includes(p.proposer) ? p.proposer : '全員',
       mapUrl: String(p.mapUrl || ''),
+      sourceUrl: String(p.sourceUrl || ''),
       lat: pinned ? lat : null,
       lng: pinned ? lng : null,
       pinSource: pinned ? (p.pinSource || 'tap') : 'none',
@@ -497,8 +498,9 @@
       el('span', { class: 'chip-face' }, el('i', { class: 'sw', 'aria-hidden': 'true' }), c))));
   }
 
-  function openMint() {
+  function openMint(mode) {
     if (!S.me) { openWho(); return; }
+    resetBulk();
     mint.form.reset();
     buildCatRadios($('#mint-cats'), 'mint-cat', '未分類');
     $('#mint-error').hidden = true;
@@ -507,8 +509,9 @@
     $('#mint-submit').disabled = false;
     $('#mint-submit').textContent = '発券する';
     renderWho();
+    setMode(mode === 'bulk' ? 'bulk' : 'one');
     if (!mint.dlg.open) mint.dlg.showModal();
-    $('#mint-name').focus();
+    (mode === 'bulk' ? $('#bulk-text') : $('#mint-name')).focus();
   }
 
   async function submitMint(e) {
@@ -568,6 +571,247 @@
     renderAll();
     select(p.id, { scroll: true });
     $('#list-wrap').scrollTop = 0;
+  }
+
+  // ───────────── まとめて発券 ─────────────
+  // LINEのトークを貼る → リンクを1件ずつ読む（GASの実行時間の制限に引っかからないよう、1件ずつ呼ぶ）
+  // → 確認リスト → チェックの入ったものを一度に発券。確認リストは表で、切符にはしない（発券してから切符になる）
+  const bulk = { step: 'paste', rows: [], run: null, busy: false, seq: 0 };
+  const BULK_STEPS = ['paste', 'progress', 'review', 'done'];
+  const REASON_NET = '通信できませんでした。店名だけ入れて発券できます';
+  const REASON_ANY = '読み取れませんでした。店名だけ入れて発券できます';
+
+  function bulkStep(name) {
+    bulk.step = name;
+    BULK_STEPS.forEach((n) => { $('#bulk-' + n).hidden = n !== name; });
+  }
+
+  function setMode(mode) {
+    const isBulk = mode === 'bulk';
+    $('#mode-one').setAttribute('aria-pressed', String(!isBulk));
+    $('#mode-bulk').setAttribute('aria-pressed', String(isBulk));
+    $('#bulk').hidden = !isBulk;
+    mint.form.hidden = isBulk;
+    $('#minted').hidden = true;
+    // 読んでいる途中で切り替えても、読み取りは続く（戻ると、確認リストができている）
+  }
+
+  function resetBulk() {
+    if (bulk.run) bulk.run.aborted = true;
+    bulk.rows = []; bulk.busy = false; bulk.run = null;
+    $('#bulk-text').value = '';
+    $('#bulk-error').hidden = true;
+    $('#bulk-review-error').hidden = true;
+    $('#bulk-rows').replaceChildren();
+    $('#bulk-view').dataset.has = '';
+    bulkStep('paste');
+  }
+
+  function bulkError(id, msg) {
+    const e = $(id);
+    e.textContent = msg || '';
+    e.hidden = !msg;
+  }
+
+  // 読み取りの途中でシートを閉じたら、そこで止める（次のリンクは読まない）
+  function abortBulk() {
+    if (bulk.run) { bulk.run.aborted = true; bulk.busy = false; }
+  }
+
+  function bulkCancel() {
+    if (bulk.run) bulk.run.aborted = true;
+    bulk.busy = false;
+    bulkStep('paste');
+  }
+
+  function setProgress(i, total) {
+    $('#bulk-step').textContent = total + '件中' + (i + 1) + '件目を読んでいます';
+    $('#bulk-bar-fill').style.width = Math.round((i / total) * 100) + '%';
+  }
+
+  async function bulkRead() {
+    if (bulk.busy) return;
+    bulkError('#bulk-error', '');
+    const r = TripBulk.extractUrls($('#bulk-text').value);
+    if (!r.total) { bulkError('#bulk-error', 'リンクが見つかりませんでした。LINEのトークを、リンクごと貼ってください。'); return; }
+    if (r.tooMany) { bulkError('#bulk-error', r.total + '件見つかりました。' + TripBulk.MAX_BULK + '件ずつに分けて貼ってください。'); return; }
+
+    const run = { aborted: false };
+    bulk.run = run; bulk.busy = true;
+    bulkStep('progress');
+    const rows = [];
+    try {
+      for (let i = 0; i < r.items.length; i++) {
+        if (run.aborted) return;
+        setProgress(i, r.total);
+        const it = r.items[i];
+        let res = null, ex = null;
+        try { res = await api('parseLink', { url: it.url, hints: it.hints }); } catch (e) { ex = e; }
+        if (run.aborted) return;
+        if (ex && ex.code === 'bad_passcode') return; // 鍵の画面に戻っている
+        rows.push(makeRow(it, res, ex)); // 1件の失敗で、全体は止めない
+      }
+      if (run.aborted) return;
+      markDuplicates(rows);
+      bulk.rows = rows;
+      bulk.busy = false; // 読み終わった。ここから先は、発券ボタンを押せる
+      buildReview();
+      bulkStep('review');
+      const first = $('#bulk-rows input[type="text"]');
+      if (first) first.focus({ preventScroll: true });
+    } finally {
+      if (bulk.run === run) { bulk.run = null; bulk.busy = false; }
+    }
+  }
+
+  function makeRow(it, res, ex) {
+    const ok = !!(res && res.ok);
+    return {
+      id: ++bulk.seq, url: it.url, kind: ok ? res.kind : 'other',
+      name: ok ? String(res.name || '') : '', nameFrom: ok ? res.nameFrom : '',
+      lat: ok && res.lat !== null ? res.lat : null, lng: ok && res.lng !== null ? res.lng : null,
+      pinSource: ok ? res.pinSource : 'none',
+      category: '飲食', checked: true,
+      reason: ok ? String(res.reason || '') : (ex && ex.code === 'network' ? REASON_NET : REASON_ANY),
+      dup: ''
+    };
+  }
+
+  // すでにある切符、または上の行と同じものは「登録済み」にして、チェックをオフにする
+  function dupOf(row, rows) {
+    const ex = TripBulk.findExisting(S.places, row);
+    if (ex) return '登録済み（No.' + pad(ex.id) + ' ' + ex.name + '）';
+    const nk = TripBulk.normName(row.name);
+    const idx = rows.indexOf(row);
+    if (nk && rows.slice(0, idx).some((x) => TripBulk.normName(x.name) === nk)) return '上の行と同じ店名です';
+    return '';
+  }
+  function markDuplicates(rows) {
+    rows.forEach((row) => { row.dup = dupOf(row, rows); if (row.dup) row.checked = false; });
+  }
+
+  function rowNote(row) {
+    if (row.dup) return { text: row.dup, strong: true };
+    if (!row.name.trim()) return { text: row.reason || '店名を入れてください', strong: true };
+    if (row.reason) return { text: row.reason, strong: false };
+    if (row.nameFrom === 'text') return { text: '前後の行から拾った店名です。確認してください', strong: false };
+    return null;
+  }
+
+  function buildReview() {
+    const box = $('#bulk-rows');
+    box.replaceChildren(...bulk.rows.map(buildRow));
+    updateSum();
+  }
+
+  function buildRow(row) {
+    const note = el('p', { class: 'bulk-note', id: 'bn' + row.id });
+    function paintNote() {
+      const n = rowNote(row);
+      note.textContent = n ? n.text : '';
+      note.hidden = !n;
+      note.classList.toggle('is-strong', !!(n && n.strong));
+    }
+    const check = el('input', {
+      type: 'checkbox', checked: row.checked, 'aria-label': '発券する', 'aria-describedby': 'bn' + row.id,
+      onchange: () => { row.checked = check.checked; updateSum(); }
+    });
+    const nameIn = el('input', {
+      type: 'text', class: 'bulk-name-in', maxlength: '80', autocomplete: 'off', value: row.name,
+      placeholder: '店名を入れてください', 'aria-label': '店名', 'aria-describedby': 'bn' + row.id,
+      // 自分で入れた店名には、「店名を入れてください」「前後の行から拾った」などの案内は要らない
+      oninput: () => { row.name = nameIn.value; row.reason = ''; row.nameFrom = ''; row.dup = dupOf(row, bulk.rows); paintNote(); updateSum(); }
+    });
+    const sel = el('select', {
+      class: 'bulk-cat', 'aria-label': 'カテゴリ',
+      onchange: () => { row.category = sel.value; }
+    }, CATS.map((c) => el('option', { value: c, selected: c === row.category }, c)));
+    const hasPinNow = row.lat !== null;
+    const link = safeHttp(row.url);
+    paintNote();
+    return el('div', { class: 'bulk-row', role: 'row' },
+      el('label', { class: 'bulk-check', role: 'cell' }, check),
+      el('div', { class: 'bulk-name', role: 'cell' }, nameIn, note),
+      el('div', { role: 'cell', class: 'bulk-catcell' }, sel),
+      el('span', { class: 'bulk-pin' + (hasPinNow ? '' : ' is-none'), role: 'cell' }, hasPinNow ? 'ピンあり' : 'ピンなし'),
+      el('span', { class: 'bulk-linkcell', role: 'cell' },
+        link ? el('a', { href: link, target: '_blank', rel: 'noopener', 'aria-label': '元のリンクを開く（' + (row.name || link) + '）' }, '元のリンク') : '─'));
+  }
+
+  function updateSum() {
+    const total = bulk.rows.length;
+    const on = bulk.rows.filter((r) => r.checked).length;
+    const dup = bulk.rows.filter((r) => r.dup).length;
+    const failed = bulk.rows.filter((r) => !r.dup && r.reason && /読み|通信/.test(r.reason)).length;
+    const extra = [dup ? '登録済み・重複 ' + dup + '件' : '', failed ? '読めなかった ' + failed + '件' : ''].filter(Boolean).join('、');
+    $('#bulk-sum').textContent = total + '件読みました。発券するのは ' + on + '件です' + (extra ? '（' + extra + '）' : '');
+    const btn = $('#bulk-submit');
+    btn.disabled = !on || bulk.busy;
+    btn.textContent = on ? 'まとめて発券する（' + on + '枚）' : 'まとめて発券する';
+  }
+
+  async function bulkSubmit() {
+    if (bulk.busy) return;
+    const chosen = bulk.rows.filter((r) => r.checked);
+    bulkError('#bulk-review-error', '');
+    if (!chosen.length) return;
+    const blank = chosen.find((r) => !r.name.trim());
+    if (blank) {
+      bulkError('#bulk-review-error', '店名が空の行があります。店名を入れるか、チェックを外してください。');
+      const i = $('#bn' + blank.id).closest('.bulk-row').querySelector('input[type="text"]');
+      if (i) i.focus();
+      return;
+    }
+    bulk.busy = true;
+    const btn = $('#bulk-submit');
+    btn.disabled = true;
+    btn.textContent = chosen.length + '枚を発券しています';
+    try {
+      const r = await api('createMany', { places: chosen.map((row) => ({
+        name: row.name.trim(), category: row.category, proposer: S.me,
+        mapUrl: row.kind === 'google' ? row.url : '', sourceUrl: row.url,
+        lat: row.lat, lng: row.lng, pinSource: row.pinSource
+      })) });
+      const made = [];
+      const left = [];
+      chosen.forEach((row, i) => {
+        const res = r.results[i];
+        if (res && res.ok) made.push(normPlace(res.place));
+        else { row.reason = (res && res.error) || REASON_ANY; row.checked = true; left.push(row); }
+      });
+      made.forEach((p) => S.places.push(p));
+      if (made.length) { S.loadedOnce = true; mint.last = made[made.length - 1]; renderAll(); }
+      const doneIds = new Set(chosen.filter((row) => !left.includes(row)).map((row) => row.id));
+      bulk.rows = bulk.rows.filter((row) => !doneIds.has(row.id));
+      if (left.length) {
+        // 作れなかった行は、リストに残す（直して、もう一度発券できる）
+        buildReview();
+        bulkError('#bulk-review-error', made.length
+          ? made.length + '枚発券しました。' + left.length + '枚は発券できませんでした。理由を見て、直してもう一度押してください。'
+          : '発券できませんでした。理由を見て、直してもう一度押してください。');
+      } else {
+        showBundle(made);
+      }
+    } catch (ex) {
+      bulkError('#bulk-review-error', errorText(ex, '発券'));
+    } finally {
+      bulk.busy = false;
+      if (bulk.step === 'review') updateSum();
+    }
+  }
+
+  // 何枚でも、束がせり上がる演出は1回だけ
+  function showBundle(made) {
+    $('#bulk-done-msg').textContent = made.length + '枚発券しました';
+    const old = $('#bulk-done .minted-clip');
+    if (old) old.remove();
+    const front = buildTicket(made[0], false);
+    const backs = Math.min(2, made.length - 1);
+    const bundle = el('div', { class: 'bundle' + (REDUCED ? '' : ' rise') },
+      ...Array.from({ length: backs }, (_, i) => el('span', { class: 'tk-back b' + (backs - i), 'aria-hidden': 'true' })), front);
+    $('#bulk-done').insertBefore(el('div', { class: 'minted-clip' }, bundle), $('#bulk-done .actions'));
+    bulkStep('done');
+    $('#bulk-view').focus();
   }
 
   // ───────────── 切符の詳細（最初は見るだけ。「編集する」で入力欄になる） ─────────────
@@ -695,7 +939,10 @@
         ? 'ピンあり（' + PIN_LABEL[p.pinSource] + '）'
         : 'ピン未設定。「編集する」で、リンクを貼るか地図をタップしてピンを置けます。'),
       el('div', { class: 'pin-actions' },
-        el('a', { class: 'btn btn-sub', href: mapsHref(p.mapUrl, p.name), target: '_blank', rel: 'noopener' }, 'Googleマップで開く')));
+        el('a', { class: 'btn btn-sub', href: mapsHref(p.mapUrl, p.name), target: '_blank', rel: 'noopener' }, 'Googleマップで開く'),
+        // まとめて発券で拾った、元のリンク（食べログなど）。Googleマップのリンクと同じなら、重ねて出さない
+        safeHttp(p.sourceUrl) && p.sourceUrl !== p.mapUrl
+          ? el('a', { class: 'btn btn-sub', href: safeHttp(p.sourceUrl), target: '_blank', rel: 'noopener' }, '元のリンクを開く') : null));
 
     const danger = el('div', { class: 'danger-zone' },
       el('button', { type: 'button', class: 'btn btn-sub', onclick: (e) => deleteDetail(e.currentTarget) }, '削除する'));
@@ -1090,6 +1337,7 @@
     // 画面に残っているデータも消す（別の人に端末を渡しても見えない）
     if (S.placing) leavePlacing();
     setFull(false);
+    resetBulk(); // 貼ったトークや読み取った内容も消す
     S.places = []; S.ratings = new Map(); S.selected = null; S.loadedOnce = false;
     document.dispatchEvent(new CustomEvent('trip:lock'));
   }
@@ -1243,12 +1491,21 @@
     $('#who-close').addEventListener('click', () => $('#who-dialog').close());
     $('#who-dialog').addEventListener('cancel', (e) => { if (!S.me) e.preventDefault(); });
 
-    $('#mint-btn').addEventListener('click', openMint);
-    $('#mint-close').addEventListener('click', () => mint.dlg.close());
+    $('#mint-btn').addEventListener('click', () => openMint());
+    $('#mint-close').addEventListener('click', () => { abortBulk(); mint.dlg.close(); });
     mint.form.addEventListener('submit', submitMint);
     $('#minted-view').addEventListener('click', viewMinted);
-    $('#minted-again').addEventListener('click', openMint);
-    mint.dlg.addEventListener('click', (e) => { if (e.target === mint.dlg) mint.dlg.close(); });
+    $('#minted-again').addEventListener('click', () => openMint());
+    $('#mode-one').addEventListener('click', () => setMode('one'));
+    $('#mode-bulk').addEventListener('click', () => { setMode('bulk'); if (bulk.step === 'paste') $('#bulk-text').focus(); });
+    $('#bulk-read').addEventListener('click', bulkRead);
+    $('#bulk-cancel').addEventListener('click', () => { bulkCancel(); $('#bulk-text').focus(); });
+    $('#bulk-back').addEventListener('click', () => { bulkError('#bulk-review-error', ''); bulkStep('paste'); $('#bulk-text').focus(); });
+    $('#bulk-submit').addEventListener('click', bulkSubmit);
+    $('#bulk-view').addEventListener('click', viewMinted);
+    $('#bulk-again').addEventListener('click', () => openMint('bulk'));
+    mint.dlg.addEventListener('close', abortBulk);
+    mint.dlg.addEventListener('click', (e) => { if (e.target === mint.dlg) { abortBulk(); mint.dlg.close(); } });
 
     $('#detail-close').addEventListener('click', () => closeDetail(false));
     $('#detail-save').addEventListener('click', saveDetail);

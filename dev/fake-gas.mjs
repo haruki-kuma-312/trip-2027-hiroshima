@@ -7,8 +7,10 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 class Sheet {
-  constructor(name) { this.name = name; this.grid = []; this.maxRows = 1000; }
+  constructor(name) { this.name = name; this.grid = []; this.maxRows = 1000; this.maxCols = 26; }
   getMaxRows() { return this.maxRows; }
+  getMaxColumns() { return this.maxCols; }
+  insertColumnsAfter(_after, n) { this.maxCols += n; }
   setFrozenRows() {}
   getLastRow() { let n = 0; this.grid.forEach((r, i) => { if (r && r.some((v) => v !== '' && v !== undefined)) n = i + 1; }); return n; }
   deleteRow(r) { this.grid.splice(r - 1, 1); }
@@ -25,7 +27,8 @@ class Sheet {
 }
 
 // opts.geocode: (query) => {lat,lng} | null   opts.passcode: 合言葉
-export function createGas({ passcode, geocode } = {}) {
+// opts.fetch: (url, options) => { code, headers, body }  外のページの代わり（なければ、すべて404）
+export function createGas({ passcode, geocode, fetch } = {}) {
   const sheets = new Map();
   const props = new Map();
   if (passcode) props.set('PASSCODE', passcode);
@@ -40,7 +43,10 @@ export function createGas({ passcode, geocode } = {}) {
     ContentService: { createTextOutput: (t) => ({ t, setMimeType() { return this; }, getContent() { return t; } }), MimeType: { JSON: 'json' } },
     Utilities: { sleep() {}, formatDate: () => '2027-01-08 10:00' },
     Maps: { newGeocoder: () => ({ setLanguage() { return this; }, setRegion() { return this; }, geocode: () => ({ status: 'ZERO_RESULTS' }) }) },
-    UrlFetchApp: { fetch: () => ({ getResponseCode: () => 404, getHeaders: () => ({}) }) }
+    UrlFetchApp: { fetch: (url, o) => {
+      const r = (fetch && fetch(url, o)) || { code: 404, headers: {}, body: '' };
+      return { getResponseCode: () => r.code, getHeaders: () => r.headers || {}, getContentText: () => r.body || '' };
+    } }
   };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(root, 'gas/Code.gs'), 'utf8'), ctx);

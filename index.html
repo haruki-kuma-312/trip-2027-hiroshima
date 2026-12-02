@@ -112,7 +112,12 @@
     <h2 id="mint-title">行きたい場所を発券する</h2>
     <button type="button" class="btn btn-sub" id="mint-close">閉じる</button>
   </div>
-  <div class="sheet-body">
+  <div class="sheet-body" id="mint-body">
+    <div class="mode-seg" role="group" aria-label="発券のしかた">
+      <button type="button" class="mode-btn" id="mode-one" aria-pressed="true">1件ずつ</button>
+      <button type="button" class="mode-btn" id="mode-bulk" aria-pressed="false">まとめて発券</button>
+    </div>
+
     <form id="mint-form" novalidate>
       <div class="field">
         <label for="mint-name">場所名</label>
@@ -133,6 +138,50 @@
       <p class="form-error" id="mint-error" role="alert" hidden></p>
       <button type="submit" class="btn btn-main" id="mint-submit">発券する</button>
     </form>
+
+    <!-- まとめて発券：LINEのトークを貼る → リンクを1件ずつ読む → 確認リスト → まとめて発券 -->
+    <section class="bulk" id="bulk" hidden aria-label="まとめて発券">
+      <div id="bulk-paste">
+        <div class="field">
+          <label for="bulk-text">LINEのトーク</label>
+          <p class="field-help" id="bulk-help">LINEのトークをそのまま貼ってください。お店や場所のリンクだけを拾います</p>
+          <textarea id="bulk-text" rows="9" spellcheck="false" aria-describedby="bulk-help"></textarea>
+        </div>
+        <p class="form-error" id="bulk-error" role="alert" hidden></p>
+        <button type="button" class="btn btn-main" id="bulk-read">リンクを読み取る</button>
+      </div>
+
+      <div id="bulk-progress" hidden>
+        <p class="bulk-step" id="bulk-step" role="status"></p>
+        <div class="bulk-bar" aria-hidden="true"><i id="bulk-bar-fill"></i></div>
+        <button type="button" class="btn btn-sub" id="bulk-cancel">やめる</button>
+      </div>
+
+      <div id="bulk-review" hidden>
+        <p class="bulk-sum" id="bulk-sum" role="status"></p>
+        <div class="bulk-table" role="table" aria-label="読み取った場所">
+          <div class="bulk-head" role="row">
+            <span role="columnheader">発券</span><span role="columnheader">店名</span><span role="columnheader">カテゴリ</span><span role="columnheader">ピン</span><span role="columnheader">リンク</span>
+          </div>
+          <div id="bulk-rows" role="rowgroup"></div>
+        </div>
+        <div class="bulk-foot">
+          <p class="form-error" id="bulk-review-error" role="alert" hidden></p>
+          <div class="actions">
+            <button type="button" class="btn btn-main" id="bulk-submit">まとめて発券する</button>
+            <button type="button" class="btn btn-sub" id="bulk-back">貼り直す</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="bulk-done" hidden>
+        <p class="minted-msg" id="bulk-done-msg" role="status"></p>
+        <div class="actions">
+          <button type="button" class="btn btn-main" id="bulk-view">切符を見る</button>
+          <button type="button" class="btn btn-sub" id="bulk-again">続けて発券する</button>
+        </div>
+      </div>
+    </section>
 
     <div class="minted" id="minted" hidden>
       <p class="minted-msg" id="minted-msg" role="status"></p>
@@ -169,6 +218,7 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script src="config.js"></script>
 <script src="settle.js"></script>
+<script src="bulk.js"></script>
 <script src="app.js"></script>
 <script src="prep.js"></script>
 <script src="money.js"></script>

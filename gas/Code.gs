@@ -12,12 +12,13 @@
 var SHEET_PLACES = 'places';
 var SHEET_RATINGS = 'ratings';
 
+// sourceUrl は末尾に足した（既存の列の位置を動かさないため）。既存のシートは、最初のアクセスで列が自動で増える
 var PLACE_COLS = ['id', 'name', 'category', 'proposer', 'mapUrl', 'lat', 'lng',
-  'pinSource', 'budget', 'note', 'createdAt', 'updatedAt', 'deleted'];
+  'pinSource', 'budget', 'note', 'createdAt', 'updatedAt', 'deleted', 'sourceUrl'];
 var RATING_COLS = ['placeId', 'person', 'stars'];
 
 // 数式として解釈されないよう、文字の列は書式を「書式なしテキスト」にする
-var TEXT_COLS = ['name', 'category', 'proposer', 'mapUrl', 'pinSource', 'budget', 'note', 'createdAt', 'updatedAt'];
+var TEXT_COLS = ['name', 'category', 'proposer', 'mapUrl', 'pinSource', 'budget', 'note', 'createdAt', 'updatedAt', 'sourceUrl'];
 
 var PEOPLE = ['ゆーじ', 'ばやし', 'いわき', 'てつ'];
 var PROPOSERS = PEOPLE.concat(['全員']);
@@ -25,7 +26,8 @@ var CATEGORIES = ['飲食', '観光', '神社・寺', 'アート', '絶景・橋
 var BUDGETS = ['安い', '普通', '高い'];
 var PIN_SOURCES = ['link', 'geocode', 'tap', 'none'];
 
-var LIMITS = { name: 80, note: 400, mapUrl: 1000 };
+var LIMITS = { name: 80, note: 400, mapUrl: 1000, sourceUrl: 1000 };
+var MAX_BULK = 30; // まとめて発券：1回に作れる枚数
 var TASK_BUY = ['事前のみ', '当日のみ', 'どちらでも', '要確認'];
 var TASK_STATUS = ['まだ', 'やってる', '済み'];
 
@@ -79,6 +81,7 @@ function doGet() {
 
 var WRITES = {
   create: function (b) { return createPlace_(b.place || {}); },
+  createMany: function (b) { return createMany_(b.places); },
   update: function (b) { return updatePlace_(b.id, b.changes || {}); },
   'delete': function (b) { return updatePlace_(b.id, { deleted: true }); },
   rate: function (b) { return rate_(b.placeId, b.person, b.stars); },
@@ -105,6 +108,7 @@ function route_(body) {
     case 'listPrep': return listPrep_();
     case 'listMoney': return listMoney_();
     case 'resolveLink': return resolveLink_(body.url);
+    case 'parseLink': return parseLink_(body.url, body.hints);
     case 'geocode': return geocodeAction_(body.query);
     default:
       if (Object.prototype.hasOwnProperty.call(WRITES, action)) {
@@ -162,6 +166,7 @@ function sheet_(name, cols) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sh = ss.getSheetByName(name);
   if (!sh) sh = ss.insertSheet(name);
+  if (sh.getMaxColumns() < cols.length) sh.insertColumnsAfter(sh.getMaxColumns(), cols.length - sh.getMaxColumns());
   var head = sh.getRange(1, 1, 1, cols.length).getValues()[0];
   if (head.join('|') !== cols.join('|')) {
     sh.getRange(1, 1, 1, cols.length).setValues([cols]);
@@ -205,7 +210,8 @@ function publicPlace_(o) {
     note: String(o.note || ''),
     createdAt: String(o.createdAt || ''),
     updatedAt: String(o.updatedAt || ''),
-    deleted: isTrue_(o.deleted)
+    deleted: isTrue_(o.deleted),
+    sourceUrl: String(o.sourceUrl || '')
   };
 }
 
@@ -221,11 +227,7 @@ function isTrue_(v) {
 
 function writePlaceRow_(o) {
   var sh = sheet_(SHEET_PLACES, PLACE_COLS);
-  var row = PLACE_COLS.map(function (c) {
-    var v = o[c];
-    return v === null || v === undefined ? '' : v;
-  });
-  sh.getRange(o._row, 1, 1, PLACE_COLS.length).setValues([row]);
+  sh.getRange(o._row, 1, 1, PLACE_COLS.length).setValues([rowOf_(o)]);
 }
 
 // ───────────────────────── 一覧 ─────────────────────────
@@ -270,6 +272,11 @@ function validateChanges_(c) {
     out.proposer = c.proposer;
   }
   if ('mapUrl' in c) out.mapUrl = clean_(c.mapUrl, LIMITS.mapUrl);
+  if ('sourceUrl' in c) {
+    var su = clean_(c.sourceUrl, LIMITS.sourceUrl);
+    if (su && !validLink_(su)) return { error: '元のリンクが正しくありません' };
+    out.sourceUrl = su;
+  }
   if ('note' in c) out.note = clean_(c.note, LIMITS.note);
   if ('budget' in c) out.budget = BUDGETS.indexOf(c.budget) >= 0 ? c.budget : '';
   if ('lat' in c || 'lng' in c) {
@@ -287,12 +294,14 @@ function validateChanges_(c) {
   return { values: out };
 }
 
-function createPlace_(p) {
+// 1件ぶんの行を組み立てる（検証つき）。書き込みはしない
+function buildPlace_(p, id, now) {
   var base = {
     name: p.name,
     category: p.category || '未分類',
     proposer: p.proposer,
     mapUrl: p.mapUrl || '',
+    sourceUrl: p.sourceUrl || '',
     note: p.note || '',
     budget: p.budget || '',
     lat: p.lat === undefined ? null : p.lat,
@@ -300,24 +309,55 @@ function createPlace_(p) {
     pinSource: p.pinSource || 'none'
   };
   var v = validateChanges_(base);
-  if (v.error) return fail_('invalid', v.error);
+  if (v.error) return { error: v.error };
   var o = v.values;
   if (o.lat === '' || o.lat === undefined) o.pinSource = 'none';
-
-  var all = readPlaces_();
-  var maxId = 0;
-  all.forEach(function (x) { maxId = Math.max(maxId, Number(x.id) || 0); });
-  var now = new Date().toISOString();
-  o.id = maxId + 1;
+  o.id = id;
   o.createdAt = now;
   o.updatedAt = now;
   o.deleted = false;
+  return { o: o };
+}
 
+function rowOf_(o) {
+  return PLACE_COLS.map(function (c) {
+    var v = o[c];
+    return v === null || v === undefined ? '' : v;
+  });
+}
+
+function maxPlaceId_() {
+  var maxId = 0;
+  readPlaces_().forEach(function (x) { maxId = Math.max(maxId, Number(x.id) || 0); });
+  return maxId;
+}
+
+function createPlace_(p) {
+  var b = buildPlace_(p, maxPlaceId_() + 1, new Date().toISOString());
+  if (b.error) return fail_('invalid', b.error);
+  var o = b.o;
   var sh = sheet_(SHEET_PLACES, PLACE_COLS);
-  var row = Math.max(sh.getLastRow(), 1) + 1;
-  o._row = row;
+  o._row = Math.max(sh.getLastRow(), 1) + 1;
   writePlaceRow_(o);
   return { ok: true, place: publicPlace_(o) };
+}
+
+// まとめて発券：検証に通ったものを、1回でまとめて書き込む。通らなかった行は理由を返す（全体は止めない）
+function createMany_(list) {
+  if (!Array.isArray(list) || !list.length) return fail_('invalid', '発券する切符がありません');
+  if (list.length > MAX_BULK) return fail_('too_many', MAX_BULK + '件ずつに分けてください');
+  var sh = sheet_(SHEET_PLACES, PLACE_COLS);
+  var maxId = maxPlaceId_();
+  var now = new Date().toISOString();
+  var rows = [];
+  var results = list.map(function (p) {
+    var b = buildPlace_(p && typeof p === 'object' ? p : {}, maxId + rows.length + 1, now);
+    if (b.error) return { ok: false, error: b.error };
+    rows.push(rowOf_(b.o));
+    return { ok: true, place: publicPlace_(b.o) };
+  });
+  if (rows.length) sh.getRange(Math.max(sh.getLastRow(), 1) + 1, 1, rows.length, PLACE_COLS.length).setValues(rows);
+  return { ok: true, results: results };
 }
 
 function updatePlace_(id, changes) {
@@ -372,6 +412,16 @@ function rate_(placeId, person, stars) {
 
 // ───────────────────────── 地図リンク・場所名 → 座標 ─────────────────────────
 
+// Googleマップのリンクの /place/店名/ の部分から、店名を取り出す
+function placeNameOf_(u) {
+  var m = /\/maps\/place\/([^\/?#@]+)/.exec(String(u));
+  if (!m) return '';
+  var name;
+  try { name = decodeURIComponent(m[1].replace(/\+/g, ' ')); } catch (err) { return ''; }
+  name = clean_(name, LIMITS.name);
+  return /^-?\d+(\.\d+)?,\s*-?\d+(\.\d+)?$/.test(name) ? '' : name; // 座標だけのときは店名ではない
+}
+
 function resolveLink_(url) {
   url = String(url || '').trim();
   var host = hostOf_(url);
@@ -382,7 +432,7 @@ function resolveLink_(url) {
   var cur = url;
   for (var i = 0; i <= 5; i++) {
     var c = extractCoords_(cur);
-    if (c) return { ok: true, lat: c.lat, lng: c.lng, pinSource: 'link' };
+    if (c) return { ok: true, lat: c.lat, lng: c.lng, pinSource: 'link', name: placeNameOf_(cur) };
     if (i === 5) break;
 
     var res;
@@ -401,16 +451,14 @@ function resolveLink_(url) {
   }
 
   // 座標が無くても /place/場所名/ があれば、その名前で探す
-  var m = /\/maps\/place\/([^\/?#]+)/.exec(cur);
-  if (m) {
-    var name;
-    try { name = decodeURIComponent(m[1].replace(/\+/g, ' ')); } catch (err) { name = ''; }
-    if (name) {
-      var g = geocode_(name);
-      if (g) return { ok: true, lat: g.lat, lng: g.lng, pinSource: 'geocode', name: name };
-    }
+  var name = placeNameOf_(cur);
+  if (name) {
+    var g = geocode_(name);
+    if (g) return { ok: true, lat: g.lat, lng: g.lng, pinSource: 'geocode', name: name };
   }
-  return fail_('no_coords', 'リンクから場所を読み取れませんでした');
+  var f = fail_('no_coords', 'リンクから場所を読み取れませんでした');
+  f.name = name; // 座標は取れなくても、店名が分かっていれば返す
+  return f;
 }
 
 function extractCoords_(u) {
@@ -467,6 +515,173 @@ function geocode_(query) {
     }
   } catch (err) { /* 見つからなかった扱い */ }
   return null;
+}
+
+// ───────────────────────── まとめて発券：リンクの読み取り ─────────────────────────
+
+var BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+var TABELOG_HOSTS = /(^|\.)tabelog\.com$/i;
+var CHAT_NOISE = /(スタンプを送信|写真を送信|動画を送信|ボイスメッセージ|ボイス|通話|不在着信|メッセージの送信を取り消|ノート|アルバム|を送信しました|を削除しました)/;
+var REASON_PAGE = 'ページを読めませんでした。店名だけ入れて発券できます';
+var REASON_NAME = '店名を入れてください';
+
+// リンクの種類：google（Googleマップ）／tabelog／other
+function linkKind_(url) {
+  var host = hostOf_(url).toLowerCase();
+  if (!host) return 'other';
+  var path = (/^https?:\/\/[^\/?#]+([^?#]*)/i.exec(url) || ['', ''])[1];
+  if (host === 'maps.app.goo.gl') return 'google';
+  if (host === 'goo.gl' && /^\/maps/i.test(path)) return 'google';
+  if (GOOGLE_HOSTS.test(host) && (/^\/maps/i.test(path) || /^maps\./i.test(host))) return 'google';
+  if (TABELOG_HOSTS.test(host)) return 'tabelog';
+  return 'other';
+}
+
+// 前後の行から、店名の候補をひとつ拾う。hints は [同じ行のURLより前, 直前の行, 直後の行]
+function candidateName_(hints) {
+  if (!Array.isArray(hints)) return '';
+  for (var i = 0; i < hints.length; i++) {
+    var s = String(hints[i] === null || hints[i] === undefined ? '' : hints[i]);
+    if (CHAT_NOISE.test(s)) continue;
+    s = s.replace(/https?:\/\/\S+/g, ' ');
+    if (/^\s*\d{1,2}:\d{2}(\s+\S+)?\s*$/.test(s)) continue;               // 「12:40 てつ」だけの行（送信者の見出し）
+    s = s.replace(/^\s*\d{1,2}:\d{2}[\s\t]+\S+[\s\t]+(?=\S)/, '');   // LINEの「時刻 送信者 本文」
+    s = s.replace(/^\s*\d{1,2}:\d{2}\s*/, '');
+    s = s.split(/\s+[-–—]\s+/)[0];                                      // 「 - 」より前
+    s = s.split(/[\[［【]?\s*食べログ\s*[\]］】]?/)[0];                  // 「[食べログ]」より前
+    s = s.split(/\s*[|｜]\s*/)[0];
+    s = s.replace(/\s*[(（][^()（）]*\/[^()（）]*[)）]\s*$/, '');          // 「(駅/ジャンル)」
+    s = s.replace(/^[\s【\[「『"'“]+|[\s】\]」』"'”]+$/g, '');
+    s = s.replace(/\s+/g, ' ');
+    if (!s || s.length > 40) continue;
+    if (PEOPLE.indexOf(s) >= 0) continue;                               // 送信者の名前だけ
+    if (/^\d{4}[\/.\-年]\d{1,2}([\/.\-月]\d{1,2})?/.test(s) || /^\d{1,2}:\d{2}$/.test(s)) continue; // 日付・時刻だけ
+    if (/[。！？!?]$/.test(s)) continue;                                // 文章っぽいものは店名にしない
+    return clean_(s, LIMITS.name);
+  }
+  return '';
+}
+
+function decodeEntities_(t) {
+  return String(t || '')
+    .replace(/&#x([0-9a-f]+);/gi, function (m, h) { return String.fromCharCode(parseInt(h, 16)); })
+    .replace(/&#(\d+);/g, function (m, d) { return String.fromCharCode(Number(d)); })
+    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+// ページを1回だけ取る。リダイレクトは、同じサイトの中だけ追う
+function fetchPage_(url, hostRe) {
+  var cur = url;
+  for (var i = 0; i < 4; i++) {
+    var h = hostOf_(cur);
+    if (!h || !hostRe.test(h)) return null;
+    var res;
+    try {
+      res = UrlFetchApp.fetch(cur, {
+        followRedirects: false, muteHttpExceptions: true,
+        headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'ja,en;q=0.8' }
+      });
+    } catch (err) {
+      return null;
+    }
+    var code = res.getResponseCode();
+    if (code >= 300 && code < 400) {
+      var loc = headerValue_(res.getHeaders(), 'location');
+      if (!loc) return null;
+      cur = absoluteUrl_(cur, loc);
+      continue;
+    }
+    return { code: code, body: code === 200 ? String(res.getContentText() || '') : '' };
+  }
+  return null;
+}
+
+// JSON-LD の中から、店（住所を持つ最初のもの）を探す
+function findShopLd_(node) {
+  if (Array.isArray(node)) {
+    for (var i = 0; i < node.length; i++) { var f = findShopLd_(node[i]); if (f) return f; }
+    return null;
+  }
+  if (!node || typeof node !== 'object') return null;
+  if (node.name && node.address) return node;
+  var keys = Object.keys(node);
+  for (var k = 0; k < keys.length; k++) {
+    var v = node[keys[k]];
+    if (v && typeof v === 'object') { var g = findShopLd_(v); if (g) return g; }
+  }
+  return null;
+}
+
+function addressText_(a) {
+  if (!a) return '';
+  if (typeof a === 'string') return clean_(a, 200);
+  return clean_([a.addressRegion, a.addressLocality, a.streetAddress].filter(function (x) { return x; }).join(''), 200);
+}
+
+// 食べログの店のページから、店名・住所・座標を読む（取れたものだけ返す）
+function readShopPage_(html) {
+  var out = { name: '', address: '', lat: null, lng: null };
+  var re = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  var m;
+  while ((m = re.exec(html))) {
+    var data;
+    try { data = JSON.parse(m[1]); } catch (err) { continue; }
+    var shop = findShopLd_(data);
+    if (!shop) continue;
+    out.name = clean_(decodeEntities_(shop.name), LIMITS.name);
+    out.address = addressText_(shop.address);
+    if (shop.geo) {
+      var lat = toNum_(shop.geo.latitude), lng = toNum_(shop.geo.longitude);
+      if (lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) { out.lat = lat; out.lng = lng; }
+    }
+    break;
+  }
+  if (!out.name) {
+    var og = /<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']*)["']/i.exec(html)
+      || /<meta[^>]+content=["']([^"']*)["'][^>]*property=["']og:title["']/i.exec(html);
+    if (og) out.name = candidateName_([decodeEntities_(og[1])]);
+  }
+  return out;
+}
+
+function parseLink_(url, hints) {
+  url = clean_(url, LIMITS.sourceUrl);
+  if (!/^https?:\/\/\S+$/i.test(url)) return fail_('bad_url', 'リンクが正しくありません');
+  var kind = linkKind_(url);
+  var out = { ok: true, kind: kind, url: url, name: '', nameFrom: '', lat: null, lng: null, pinSource: 'none', address: '', reason: '' };
+
+  try {
+    if (kind === 'google') {
+      var r = resolveLink_(url);
+      if (r.ok) { out.lat = r.lat; out.lng = r.lng; out.pinSource = r.pinSource; }
+      else out.reason = 'リンクから場所を読み取れませんでした。店名だけ入れて発券できます';
+      if (r.name) { out.name = r.name; out.nameFrom = 'link'; }
+    } else if (kind === 'tabelog') {
+      var page = fetchPage_(url, TABELOG_HOSTS);
+      var info = page && page.code === 200 ? readShopPage_(page.body) : null;
+      if (!info || !info.name) {
+        out.reason = REASON_PAGE;
+      } else {
+        out.name = info.name; out.nameFrom = 'page'; out.address = info.address;
+        if (info.lat !== null) {
+          out.lat = info.lat; out.lng = info.lng; out.pinSource = 'link';
+        } else if (info.address) {
+          var g = geocode_(info.address);
+          if (g) { out.lat = g.lat; out.lng = g.lng; out.pinSource = 'geocode'; }
+        }
+      }
+    }
+  } catch (err) {
+    out.reason = kind === 'tabelog' ? REASON_PAGE : '読み取れませんでした。店名だけ入れて発券できます';
+  }
+
+  if (!out.name) {
+    var cand = candidateName_(hints);
+    if (cand) { out.name = cand; out.nameFrom = 'text'; }
+  }
+  if (!out.name && !out.reason) out.reason = REASON_NAME;
+  return out;
 }
 
 // ───────────────────────── 準備・お金の表（共通） ─────────────────────────
@@ -922,7 +1137,7 @@ function seed() {
       lat: pos ? pos.lat : '', lng: pos ? pos.lng : '', pinSource: pos ? 'geocode' : 'none',
       budget: '', note: '', createdAt: t, updatedAt: t, deleted: false
     };
-    rows.push(PLACE_COLS.map(function (c) { return o[c]; }));
+    rows.push(rowOf_(o));
     if (it[2]) Utilities.sleep(150);
   });
 
