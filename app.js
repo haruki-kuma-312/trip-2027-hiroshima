@@ -578,6 +578,7 @@
   // → 確認リスト → チェックの入ったものを一度に発券。確認リストは表で、切符にはしない（発券してから切符になる）
   const bulk = { step: 'paste', rows: [], run: null, busy: false, seq: 0 };
   const BULK_STEPS = ['paste', 'progress', 'review', 'done'];
+  const STALE_SERVER = 'サーバーが、まだ「まとめて発券」に対応していません。Apps Script を新しいバージョンでデプロイし直してください。';
   const REASON_NET = '通信できませんでした。店名だけ入れて発券できます';
   const REASON_ANY = '読み取れませんでした。店名だけ入れて発券できます';
 
@@ -649,6 +650,11 @@
         try { res = await api('parseLink', { url: it.url, hints: it.hints }); } catch (e) { ex = e; }
         if (run.aborted) return;
         if (ex && ex.code === 'bad_passcode') return; // 鍵の画面に戻っている
+        if (ex && ex.code === 'unknown_action') { // サーバー（GAS）が、まだこの機能のない版のまま
+          bulkStep('paste');
+          bulkError('#bulk-error', STALE_SERVER);
+          return;
+        }
         rows.push(makeRow(it, res, ex)); // 1件の失敗で、全体は止めない
       }
       if (run.aborted) return;
@@ -793,7 +799,7 @@
         showBundle(made);
       }
     } catch (ex) {
-      bulkError('#bulk-review-error', errorText(ex, '発券'));
+      bulkError('#bulk-review-error', ex && ex.code === 'unknown_action' ? STALE_SERVER : errorText(ex, '発券'));
     } finally {
       bulk.busy = false;
       if (bulk.step === 'review') updateSum();
